@@ -4,7 +4,7 @@ PARAMETROS DEL SISTEMA (configuracion editable sin tocar el codigo).
 
 Antes estos valores eran constantes escritas en el codigo (UMBRAL = 0.65,
 TOP_K = 8...). Ahora viven en la tabla `parametros` de la BD y el
-ADMINISTRADOR los cambia desde la interfaz. Cada modulo los lee en el
+la COORDINACION los cambia desde la interfaz. Cada modulo los lee en el
 momento de usarlos, asi un cambio se aplica en la siguiente pregunta sin
 reiniciar nada.
 
@@ -45,7 +45,8 @@ DEFECTOS = {
     "memoria_ventana": ("6", "entero", 2, 20,
         "Cuántos mensajes recientes se envían completos; los anteriores se resumen."),
     "mensaje_abstencion": (
-        "No tengo informacion oficial sobre eso. Te recomiendo consultar con la coordinacion.",
+        "No encontré esa información en los documentos oficiales disponibles, así que "
+        "prefiero no darte una respuesta inventada.",
         "texto", None, None,
         "Lo que responde el asistente cuando la respuesta no está en los documentos."),
     "mensaje_ayuda": (
@@ -53,10 +54,25 @@ DEFECTOS = {
         "documentos oficiales de practicas preprofesionales, citando de donde sale "
         "cada dato. Preguntame por ejemplo: cuantas horas de practicas tiene tu "
         "carrera, que evidencias se presentan, como se evalua el practicum o como "
-        "postular a una plaza. Si algo no esta en los documentos, te derivo a la "
-        "coordinacion.",
+        "postular a una plaza. Si algo no esta en los documentos, te lo digo y no "
+        "invento una respuesta.",
         "texto", None, None,
         "Respuesta a saludos y a pedidos de ayuda (\"hola\", \"¿qué puedes hacer?\")."),
+}
+
+# Textos por defecto de versiones anteriores (derivaban a la coordinacion, algo
+# que quedo fuera del alcance). Si la base aun guarda uno de ellos, nadie lo
+# personalizo: se reemplaza por el texto vigente. Uno editado a mano no se toca.
+DEFECTOS_ANTERIORES = {
+    "mensaje_abstencion": [
+        "No tengo informacion oficial sobre eso. Te recomiendo consultar con la coordinacion."],
+    "mensaje_ayuda": [
+        "Soy el asistente de Practicum de la UTPL. Respondo con la normativa y los "
+        "documentos oficiales de practicas preprofesionales, citando de donde sale "
+        "cada dato. Preguntame por ejemplo: cuantas horas de practicas tiene tu "
+        "carrera, que evidencias se presentan, como se evalua el practicum o como "
+        "postular a una plaza. Si algo no esta en los documentos, te derivo a la "
+        "coordinacion."],
 }
 
 # parametros de texto que solo aceptan ciertos valores
@@ -95,16 +111,20 @@ AREAS = [
 def _sembrar():
     """
     Inserta los parametros que falten con su valor por defecto. De los que ya
-    existen NO toca el valor (lo eligio el administrador); solo actualiza la
-    descripcion y el rango, que son parte del codigo.
+    existen NO toca el valor (lo eligio la coordinacion); solo actualiza la
+    descripcion y el rango, que son parte del codigo. La unica excepcion son
+    los textos por defecto antiguos (ver DEFECTOS_ANTERIORES).
     """
     with bd.transaccion() as c:
+        sistema = bd._actor(c)          # los valores por defecto los pone el sistema
         for clave, (valor, tipo, mn, mx, desc) in DEFECTOS.items():
             c.execute("""INSERT OR IGNORE INTO parametros
-                         (clave, valor, tipo, minimo, maximo, descripcion)
-                         VALUES (?,?,?,?,?,?)""", (clave, valor, tipo, mn, mx, desc))
+                         (clave, valor, tipo, minimo, maximo, descripcion, actualizado_por_actor_id)
+                         VALUES (?,?,?,?,?,?,?)""", (clave, valor, tipo, mn, mx, desc, sistema))
             c.execute("UPDATE parametros SET descripcion=?, minimo=?, maximo=? WHERE clave=?",
                       (desc, mn, mx, clave))
+            for viejo in DEFECTOS_ANTERIORES.get(clave, ()):
+                c.execute("UPDATE parametros SET valor=? WHERE clave=? AND valor=?", (valor, clave, viejo))
 
 
 def _convertir(valor, tipo):
@@ -124,10 +144,10 @@ def obtener(clave):
 def listar():
     """Todos los parametros con su descripcion, rango y ultima modificacion."""
     with bd.transaccion() as c:
-        filas = c.execute("""
+        filas = c.execute(f"""
             SELECT p.clave, p.valor, p.tipo, p.minimo, p.maximo, p.descripcion,
-                   p.actualizado_en, IFNULL(u.usuario, '—')
-            FROM parametros p LEFT JOIN usuarios u ON p.actualizado_por = u.id
+                   p.actualizado_en, {bd._NOMBRE_ACTOR}
+            FROM parametros p {bd._JOIN_ACTOR.format(columna="p.actualizado_por_actor_id")}
             ORDER BY p.clave""").fetchall()
     return [{"clave": f[0], "valor": f[1], "tipo": f[2], "minimo": f[3], "maximo": f[4],
              "descripcion": f[5], "actualizado_en": f[6], "actualizado_por": f[7],
@@ -178,10 +198,9 @@ def actualizar(clave, valor, usuario):
             if (mn is not None and numero < mn) or (mx is not None and numero > mx):
                 raise ValueError(f"Debe estar entre {mn:g} y {mx:g}.")
             texto = str(numero)
-        uid = c.execute("SELECT id FROM usuarios WHERE usuario=?", (usuario,)).fetchone()
-        c.execute("""UPDATE parametros SET valor=?, actualizado_por=?,
+        c.execute("""UPDATE parametros SET valor=?, actualizado_por_actor_id=?,
                      actualizado_en=datetime('now','localtime') WHERE clave=?""",
-                  (texto, uid[0] if uid else None, clave))
+                  (texto, bd._actor(c, usuario), clave))
     return anterior
 
 

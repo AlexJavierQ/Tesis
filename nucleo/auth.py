@@ -53,15 +53,12 @@ def _validar_correo(correo):
     return correo
 
 
-def _ids_carreras(c, carreras, rol):
+def _ids_carreras(c, carreras):
     """
-    Convierte nombres de carrera en ids y verifica que existan.
-    Todos los roles necesitan al menos una carrera, menos el administrador,
-    que trabaja a nivel de sistema.
+    Convierte nombres de carrera en ids y verifica que existan. Todos los
+    roles necesitan al menos una carrera (para la coordinacion, las que coordina).
     """
-    if rol == "administrador":
-        carreras = carreras or []
-    elif not carreras:
+    if not carreras:
         raise ValueError("El usuario debe tener al menos una carrera.")
     ids = []
     for nombre in carreras:
@@ -72,23 +69,28 @@ def _ids_carreras(c, carreras, rol):
     return ids
 
 
-# ---------- primer administrador y cuentas de prueba ----------
+# ---------- primera cuenta y cuentas de prueba ----------
+PRIMERA_CUENTA = "coordinacion"
+
+
 def _seed():
     """
-    Si la BD no tiene usuarios, crea UN administrador para poder entrar por
-    primera vez. Su contrasena se toma de la variable de entorno ADMIN_PASSWORD;
-    si no esta definida, se genera una aleatoria y se muestra una sola vez en
-    la consola. No se crean cuentas con contrasenas conocidas.
+    Si la BD no tiene usuarios, crea UNA cuenta de coordinacion para poder
+    entrar por primera vez (la coordinacion administra el sistema). Su
+    contrasena se toma de la variable de entorno ADMIN_PASSWORD; si no esta
+    definida, se genera una aleatoria y se muestra una sola vez en la consola.
+    No se crean cuentas con contrasenas conocidas.
     """
     with bd.transaccion() as c:
         hay_usuarios = c.execute("SELECT COUNT(*) FROM usuarios").fetchone()[0] > 0
     if hay_usuarios:
         return
     password = os.environ.get("ADMIN_PASSWORD") or secrets.token_urlsafe(9)
-    crear_usuario("admin", "Administrador", "admin@utpl.edu.ec", password, "administrador", [])
+    crear_usuario(PRIMERA_CUENTA, "Coordinación", "coordinacion@utpl.edu.ec", password,
+                  "coordinacion", [bd.CARRERA_POR_DEFECTO])
     if not os.environ.get("ADMIN_PASSWORD"):
         print("\n" + "=" * 64)
-        print("  Primer acceso: usuario 'admin', contrasena:", password)
+        print(f"  Primer acceso: usuario '{PRIMERA_CUENTA}', contrasena:", password)
         print("  Guardala y cambiala desde Usuarios. No se volvera a mostrar.")
         print("=" * 64 + "\n")
 
@@ -96,20 +98,18 @@ def _seed():
 def crear_cuentas_de_prueba():
     """
     SOLO PARA PRUEBAS LOCALES (se ejecuta a mano: python -m nucleo.auth --prueba).
-    Crea estudiante / docente / coord / admin con contrasena demo2026.
+    Crea estudiante / docente / coord con contrasena demo2026.
     El docente queda asignado a los cursos de la carrera por defecto.
     """
     demos = [
         ("estudiante", "Estudiante Demo",    "estudiante@utpl.edu.ec", "estudiante"),
         ("docente",    "Docente Demo",       "docente@utpl.edu.ec",    "docente"),
         ("coord",      "Coordinación Demo",  "coord@utpl.edu.ec",      "coordinacion"),
-        ("admin",      "Administrador Demo", "admin@utpl.edu.ec",      "administrador"),
     ]
     for u, nombre, correo, rol in demos:
         if bd.id_usuario(u):
             continue
-        carreras = [] if rol == "administrador" else [bd.CARRERA_POR_DEFECTO]
-        crear_usuario(u, nombre, correo, "demo2026", rol, carreras)
+        crear_usuario(u, nombre, correo, "demo2026", rol, [bd.CARRERA_POR_DEFECTO])
         if rol == "docente":
             for curso in bd.cursos(bd.CARRERA_POR_DEFECTO):
                 bd.asignar_docentes(bd.CARRERA_POR_DEFECTO, curso,
@@ -125,13 +125,14 @@ def crear_usuario(usuario, nombre, correo, password, rol, carreras):
             rid = c.execute("SELECT id FROM roles WHERE nombre=?", (rol,)).fetchone()
             if not rid:
                 raise ValueError("Rol no valido.")
-            ids = _ids_carreras(c, carreras, rol)
+            ids = _ids_carreras(c, carreras)
             uid = c.execute(
                 "INSERT INTO usuarios (usuario, nombre, correo, password, rol_id) VALUES (?,?,?,?,?)",
                 (usuario, nombre.strip() or usuario, correo, _hashear(password), rid[0]),
             ).lastrowid
             c.executemany("INSERT INTO usuario_carrera (usuario_id, carrera_id) VALUES (?,?)",
                           [(uid, cid) for cid in ids])
+            bd._crear_actor(c, uid)     # a su nombre quedara lo que haga en el sistema
     except sqlite3.IntegrityError:
         raise ValueError("Ese usuario o correo ya existe.")
 
@@ -174,10 +175,7 @@ def actualizar_usuario(usuario, rol=None, carreras=None, nuevo_password=None,
                 if rol != "docente":   # deja de ser docente -> pierde sus cursos asignados
                     c.execute("DELETE FROM curso_docente WHERE usuario_id=?", (uid,))
             if carreras is not None:
-                rol_actual = rol or c.execute(
-                    "SELECT r.nombre FROM usuarios u JOIN roles r ON u.rol_id = r.id WHERE u.id=?",
-                    (uid,)).fetchone()[0]
-                ids = _ids_carreras(c, carreras, rol_actual)
+                ids = _ids_carreras(c, carreras)
                 c.execute("DELETE FROM usuario_carrera WHERE usuario_id=?", (uid,))
                 c.executemany("INSERT INTO usuario_carrera (usuario_id, carrera_id) VALUES (?,?)",
                               [(uid, cid) for cid in ids])
@@ -213,9 +211,23 @@ def datos_de(usuario):
 
 
 def borrar_usuario(usuario):
-    """Elimina un usuario. Sus sesiones, carreras y chats caen por ON DELETE CASCADE."""
+    """
+    Elimina un usuario. Sus sesiones, carreras y chats caen por ON DELETE
+    CASCADE. Si dejo rastro (subio documentos, cambio parametros o figura en la
+    bitacora), su actor se conserva sin la cuenta y ese rastro sigue en la
+    auditoria a nombre de "usuario eliminado".
+    """
     with bd.transaccion() as c:
+        actor = c.execute("""SELECT au.actor_id FROM actor_usuario au
+                             JOIN usuarios u ON u.id = au.usuario_id WHERE u.usuario=?""",
+                          (usuario,)).fetchone()
         c.execute("DELETE FROM usuarios WHERE usuario=?", (usuario,))
+        if actor:     # un actor al que nada hace referencia ya no cumple ninguna funcion
+            c.execute("""DELETE FROM actores WHERE id=?
+                         AND NOT EXISTS (SELECT 1 FROM documento_versiones WHERE actor_id = actores.id)
+                         AND NOT EXISTS (SELECT 1 FROM logs WHERE actor_id = actores.id)
+                         AND NOT EXISTS (SELECT 1 FROM parametros
+                                         WHERE actualizado_por_actor_id = actores.id)""", actor)
 
 
 # ---------- sesiones ----------
@@ -271,7 +283,7 @@ def logout(token):
         c.execute("DELETE FROM sesiones WHERE token=?", (token,))
 
 
-# al importar el modulo se asegura que exista al menos un administrador
+# al importar el modulo se asegura que exista al menos una cuenta para entrar
 _seed()
 
 
@@ -279,6 +291,6 @@ if __name__ == "__main__":
     import sys
     if "--prueba" in sys.argv:
         crear_cuentas_de_prueba()
-        print("Cuentas de prueba listas: estudiante / docente / coord / admin (demo2026).")
+        print("Cuentas de prueba listas: estudiante / docente / coord (demo2026).")
     else:
         print("Uso: python -m nucleo.auth --prueba   (crea cuentas de prueba locales)")

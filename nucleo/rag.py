@@ -21,7 +21,7 @@ DOCS = bd.DOCS
 
 # Los ajustes (top_k, umbral_similitud, max_citas, mensajes fijos) ya no son
 # constantes: se leen de la tabla `parametros` cada vez que se usan, asi el
-# administrador los cambia desde la interfaz sin tocar el codigo.
+# coordinacion los cambia desde la interfaz sin tocar el codigo.
 
 
 def _abstencion():

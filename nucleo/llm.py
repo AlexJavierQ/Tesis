@@ -25,7 +25,7 @@ from nucleo import config  # noqa: F401  -> carga la key al importar este modulo
 from nucleo import parametros
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
-# el modelo y la temperatura son parametros editables por el administrador
+# el modelo y la temperatura son parametros editables por la coordinacion
 # (si Groq retira un modelo, se cambia desde la interfaz sin tocar codigo)
 
 REINTENTOS = 2          # si Groq responde 429 (limite de peticiones), reintenta

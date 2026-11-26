@@ -33,7 +33,7 @@ def preparar():
     carpeta = tempfile.mkdtemp(prefix="practicum_prueba_")
     os.environ["PRACTICUM_DATOS"] = carpeta
     os.environ[_MARCA] = "1"
-    # contrasena del administrador inicial: aleatoria y sin mostrarla en consola
+    # contrasena de la cuenta inicial: aleatoria y sin mostrarla en consola
     os.environ["ADMIN_PASSWORD"] = secrets.token_urlsafe(12)
     atexit.register(shutil.rmtree, carpeta, ignore_errors=True)
     return carpeta

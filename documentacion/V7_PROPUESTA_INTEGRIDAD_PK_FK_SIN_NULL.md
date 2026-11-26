@@ -1,6 +1,15 @@
 # Propuesta de rediseño del esquema v7: claves PK/FK no nulas
 
-**Estado:** propuesta de diseño para discusión académica. **No implementada ni migrada.** La versión funcional actual sigue siendo SQLite v6 (17 tablas, 23 FK). Esta propuesta no cambia la base ni el código de producción.
+**Estado (18/11/2026): implementada con correcciones** como esquema v7 en `nucleo/bd.py` (20 tablas, 24 claves foráneas, todas obligatorias). El diseño vigente está en [DISENO_BD.md](DISENO_BD.md). Este documento se conserva como registro de la propuesta original.
+
+Diferencias entre esta propuesta y lo implementado:
+
+- **No se creó `estados_documento`.** `documentos.activo` no es una clave foránea, así que la regla no la alcanza, y ningún requisito pide más de dos estados.
+- **`documento_curso.curso_id` y `evento_curso.curso_id` usan `ON DELETE RESTRICT`.** Con cascada, eliminar un curso dejaría sus documentos sin vínculo y pasarían a tratarse como normativa general.
+- **`ambito`, `modo` y `tipo` son discriminadores que no cambian.** `ambito` permite un índice único parcial para el nombre de los documentos generales.
+- **Se agregó el actor `anonimo`** para las acciones sin sesión (un ingreso fallido no lo hace el sistema ni un usuario conocido).
+- **Los vínculos no se modifican ni se quitan sueltos** (disparadores), y `bd.revisar_integridad()` comprueba lo que la base no puede exigir sola.
+- **Se retiró `mensajes.citas`** (copia en JSON de `citas_mensaje`). Junto con la tabla `consultas`, se movió a `datos/archivo_v6.db`.
 
 ## 1. Regla de modelado
 

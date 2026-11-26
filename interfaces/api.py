@@ -6,14 +6,12 @@ Es el UNICO backend. Las interfaces (React y widget) la consumen por HTTP.
 Aqui no hay logica del RAG: solo se orquesta la llamada a los modulos del
 nucleo, se validan permisos y se serializa la respuesta.
 
-ROLES Y PERMISOS
-  administrador -> configuracion del sistema (parametros), estructura
-                   institucional (facultades y carreras), todos los usuarios
-                   (asigna coordinadores a carreras), bitacora completa.
-                   No gestiona documentos ni cursos.
-  coordinacion  -> dentro de SUS carreras: cursos, asignacion de docentes,
-                   reglamentos generales, usuarios estudiante/docente,
-                   metricas de la carrera.
+ROLES Y PERMISOS (tres roles; no hay administrador aparte)
+  coordinacion  -> dentro de SUS carreras: reglamentos generales, cursos,
+                   asignacion de docentes y metricas de la carrera.
+                   Ademas administra el sistema: carreras y facultades,
+                   todas las cuentas de usuario, configuracion (parametros)
+                   y registro de actividad.
   docente       -> solo los cursos que tiene asignados: sube, versiona,
                    activa/desactiva documentos y ve sus metricas.
   estudiante    -> usa el chat (solo en sus carreras) y su propio historial.
@@ -56,8 +54,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-Rol = Literal["estudiante", "docente", "coordinacion", "administrador"]
-ROLES_QUE_GESTIONA_COORD = ("estudiante", "docente")
+Rol = Literal["estudiante", "docente", "coordinacion"]
 
 
 # ---------- MODELOS de peticion/respuesta ----------
@@ -164,7 +161,6 @@ def _exigir_lectura_doc(usuario, d):
     Quien puede LEER un documento (abrir la pagina que respalda una cita):
       estudiante y coordinacion -> los documentos de sus carreras
       docente                   -> los de los cursos que tiene asignados
-      administrador             -> ninguno (no pertenece a carreras)
     """
     if d["carrera"] not in usuario["carreras"]:
         raise HTTPException(403, "No tienes acceso a ese documento.")
@@ -173,7 +169,7 @@ def _exigir_lectura_doc(usuario, d):
         raise HTTPException(403, "No tienes acceso a ese documento.")
 
 
-# ==================== ESTRUCTURA ACADEMICA (leer: con sesion; crear: admin / coordinacion) ====================
+# ==================== ESTRUCTURA ACADEMICA (leer: con sesion; crear: coordinacion) ====================
 @app.get("/salud")
 def salud():
     """Estado del servicio."""
@@ -186,15 +182,15 @@ def salud():
 
 @app.get("/facultades")
 def get_facultades(authorization: str = Header(None)):
-    """Facultades con sus carreras. Solo administrador (estructura institucional)."""
-    _exigir(authorization, "administrador")
+    """Facultades con sus carreras. Solo coordinacion (estructura institucional)."""
+    _exigir(authorization, "coordinacion")
     return bd.facultades()
 
 
 @app.post("/facultades")
 def crear_facultad(nombre: str = Form(...), authorization: str = Header(None)):
-    """Crea una facultad. Solo administrador (estructura institucional)."""
-    actor = _exigir(authorization, "administrador")
+    """Crea una facultad. Solo coordinacion (estructura institucional)."""
+    actor = _exigir(authorization, "coordinacion")
     nombre = _nombre_valido(nombre)
     try:
         bd.crear_facultad(nombre)
@@ -206,19 +202,21 @@ def crear_facultad(nombre: str = Form(...), authorization: str = Header(None)):
 
 @app.get("/carreras")
 def get_carreras(authorization: str = Header(None)):
-    """Carreras: el administrador las ve todas; los demas roles, solo las suyas."""
+    """
+    Carreras: la coordinacion las ve todas (administra la estructura y asigna
+    carreras a las cuentas); los demas roles, solo las suyas.
+    """
     usuario = _exigir(authorization)
-    if usuario["rol"] == "administrador":
+    if usuario["rol"] == "coordinacion":
         return rag.carreras()
     return usuario["carreras"]
 
 
 @app.get("/carreras/{carrera}/cursos")
 def get_cursos(carrera: str, authorization: str = Header(None)):
-    """Cursos de una carrera. Solo quien pertenece a ella (o el administrador)."""
+    """Cursos de una carrera. Solo quien pertenece a ella."""
     usuario = _exigir(authorization)
-    if usuario["rol"] != "administrador":
-        _exigir_carrera(usuario, carrera)
+    _exigir_carrera(usuario, carrera)
     return rag.cursos(carrera)
 
 
@@ -227,15 +225,17 @@ def crear_carrera(nombre: str = Form(...), facultad: str = Form(bd.FACULTAD_POR_
                   authorization: str = Header(None)):
     """
     Crea una carrera dentro de una facultad (en la BD) y su carpeta. Solo
-    administrador; luego asigna la carrera a su coordinador desde Usuarios.
+    coordinacion. Quien la crea queda como su coordinacion, para poder cargarle
+    cursos y documentos de inmediato; otras cuentas se asignan desde Usuarios.
     """
-    actor = _exigir(authorization, "administrador")
+    actor = _exigir(authorization, "coordinacion")
     nombre = _nombre_valido(nombre)
     try:
         bd.crear_carrera(nombre, facultad)
     except ValueError as e:
         raise HTTPException(409, str(e))
     os.makedirs(rag.carpeta_global(nombre), exist_ok=True)
+    auth.actualizar_usuario(actor["usuario"], carreras=sorted(set(actor["carreras"]) | {nombre}))
     bd.log("crear_carrera", f"{nombre} ({facultad})", actor["usuario"])
     return {"ok": True, "carrera": nombre}
 
@@ -308,41 +308,22 @@ def api_logout(authorization: str = Header(None)):
     return {"ok": True}
 
 
-# ==================== GESTION DE USUARIOS (administrador y coordinacion) ====================
-def _coord_puede_tocar(actor, objetivo):
-    """
-    La coordinacion solo gestiona estudiantes y docentes que compartan alguna
-    de sus carreras. El administrador gestiona a todos.
-    """
-    if actor["rol"] == "administrador":
-        return True
-    return (objetivo["rol"] in ROLES_QUE_GESTIONA_COORD
-            and bool(set(objetivo["carreras"]) & set(actor["carreras"])))
-
-
-def _validar_alta_coord(actor, rol, carreras):
-    """Lo que la coordinacion puede asignar: rol estudiante/docente y carreras propias."""
-    if actor["rol"] == "administrador":
-        return
-    if rol and rol not in ROLES_QUE_GESTIONA_COORD:
-        raise HTTPException(403, "La coordinacion solo gestiona estudiantes y docentes.")
-    if carreras is not None and not set(carreras) <= set(actor["carreras"]):
-        raise HTTPException(403, "Solo puedes asignar carreras que coordinas.")
-
-
+# ==================== GESTION DE USUARIOS (coordinacion) ====================
+# La coordinacion administra TODAS las cuentas (estudiantes, docentes y otras
+# coordinaciones): es quien da de alta a cada persona con su rol y sus carreras.
+# Protecciones: nadie cambia su propio rol, se desactiva ni se elimina a si
+# mismo; asi el sistema nunca se queda sin una cuenta de coordinacion activa.
 @app.get("/usuarios")
 def get_usuarios(authorization: str = Header(None)):
-    """Lista de usuarios (sin passwords). Admin: todos. Coord: los de sus carreras."""
-    actor = _exigir(authorization, "administrador", "coordinacion")
-    return [u for u in auth.listar_usuarios()
-            if u["usuario"] == actor["usuario"] or _coord_puede_tocar(actor, u)]
+    """Lista de usuarios (sin passwords). Solo coordinacion."""
+    _exigir(authorization, "coordinacion")
+    return auth.listar_usuarios()
 
 
 @app.post("/usuarios")
 def crear_usuario_api(u: UsuarioNuevo, authorization: str = Header(None)):
-    """Crea un usuario nuevo. Admin: cualquier rol. Coord: estudiante/docente."""
-    actor = _exigir(authorization, "administrador", "coordinacion")
-    _validar_alta_coord(actor, u.rol, u.carreras)
+    """Crea un usuario nuevo con su rol y sus carreras. Solo coordinacion."""
+    actor = _exigir(authorization, "coordinacion")
     try:
         auth.crear_usuario(u.usuario.strip(), u.nombre, u.correo, u.password, u.rol, u.carreras)
     except ValueError as e:
@@ -358,29 +339,16 @@ def actualizar_usuario_api(usuario: str, cambio: UsuarioCambio,
     Actualiza datos de un usuario.
     Protecciones: nadie puede cambiarse su propio rol ni desactivarse.
     """
-    actor = _exigir(authorization, "administrador", "coordinacion")
-    objetivo = auth.datos_de(usuario)
-    if not objetivo:
+    actor = _exigir(authorization, "coordinacion")
+    if not auth.datos_de(usuario):
         raise HTTPException(404, "Usuario no encontrado.")
     if actor["usuario"] == usuario:
         if cambio.rol and cambio.rol != actor["rol"]:
             raise HTTPException(400, "No puedes cambiar tu propio rol.")
         if cambio.activo is False:
             raise HTTPException(400, "No puedes desactivarte a ti mismo.")
-    elif not _coord_puede_tocar(actor, objetivo):
-        raise HTTPException(403, "No puedes gestionar a ese usuario.")
-    _validar_alta_coord(actor, cambio.rol, cambio.carreras)
-    carreras = cambio.carreras
-    if actor["rol"] == "coordinacion" and actor["usuario"] != usuario:
-        # la coordinacion no altera lo que el usuario tiene en carreras ajenas
-        ajenas = sorted(set(objetivo["carreras"]) - set(actor["carreras"]))
-        if ajenas and any(v is not None for k, v in cambio.model_dump().items() if k != "carreras"):
-            raise HTTPException(403, "Ese usuario tambien pertenece a otra carrera: solo "
-                                     "puedes cambiar su pertenencia a las tuyas.")
-        if carreras is not None:
-            carreras = sorted(set(carreras) | set(ajenas))
     try:
-        auth.actualizar_usuario(usuario, cambio.rol, carreras, cambio.nuevo_password,
+        auth.actualizar_usuario(usuario, cambio.rol, cambio.carreras, cambio.nuevo_password,
                                 cambio.activo, cambio.nombre, cambio.correo)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -392,17 +360,11 @@ def actualizar_usuario_api(usuario: str, cambio: UsuarioCambio,
 @app.delete("/usuarios/{usuario}")
 def borrar_usuario_api(usuario: str, authorization: str = Header(None)):
     """Elimina un usuario. Nadie puede borrarse a si mismo."""
-    actor = _exigir(authorization, "administrador", "coordinacion")
+    actor = _exigir(authorization, "coordinacion")
     if actor["usuario"] == usuario:
         raise HTTPException(400, "No puedes borrarte a ti mismo.")
-    objetivo = auth.datos_de(usuario)
-    if not objetivo:
+    if not auth.datos_de(usuario):
         raise HTTPException(404, "Usuario no encontrado.")
-    if not _coord_puede_tocar(actor, objetivo):
-        raise HTTPException(403, "No puedes gestionar a ese usuario.")
-    if actor["rol"] == "coordinacion" and set(objetivo["carreras"]) - set(actor["carreras"]):
-        raise HTTPException(403, "Ese usuario tambien pertenece a otra carrera: "
-                                 "retiralo de la tuya en lugar de eliminarlo.")
     auth.borrar_usuario(usuario)
     bd.log("borrar_usuario", usuario, actor["usuario"])
     return {"ok": True}
@@ -670,18 +632,18 @@ def get_metricas(carrera: Optional[str] = None,
     return metricas.resumen(carrera, curso)
 
 
-# ==================== CONFIGURACION DEL SISTEMA (solo administrador) ====================
+# ==================== CONFIGURACION DEL SISTEMA (solo coordinacion) ====================
 @app.get("/parametros")
 def get_parametros(authorization: str = Header(None)):
     """Parametros configurables agrupados por area, con descripcion, rango y ultimo cambio."""
-    _exigir(authorization, "administrador")
+    _exigir(authorization, "coordinacion")
     return parametros.por_areas()
 
 
 @app.put("/parametros/{clave}")
 def put_parametro(clave: str, v: Valor, authorization: str = Header(None)):
     """Cambia un parametro (se valida tipo y rango). Queda en la bitacora."""
-    actor = _exigir(authorization, "administrador")
+    actor = _exigir(authorization, "coordinacion")
     try:
         anterior = parametros.actualizar(clave, v.valor, actor["usuario"])
     except ValueError as e:
@@ -691,9 +653,9 @@ def put_parametro(clave: str, v: Valor, authorization: str = Header(None)):
     return {"ok": True}
 
 
-# ==================== BITACORA (solo administrador) ====================
+# ==================== BITACORA (solo coordinacion) ====================
 @app.get("/logs")
 def get_logs(limite: int = Query(200, ge=1, le=1000), authorization: str = Header(None)):
     """Ultimas acciones registradas en el sistema (quien, que, cuando)."""
-    _exigir(authorization, "administrador")
+    _exigir(authorization, "coordinacion")
     return bd.logs(limite)

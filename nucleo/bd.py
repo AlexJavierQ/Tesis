@@ -1,50 +1,65 @@
 # -*- coding: utf-8 -*-
 """
-MODELO DE DATOS RELACIONAL (SQLite normalizado) - version 6.
+MODELO DE DATOS RELACIONAL (SQLite normalizado) - version 7.
 
 Es la FUENTE DE VERDAD del sistema. Todas las tablas viven en un solo archivo
 (datos/sistema.db) y se relacionan por claves foraneas (FK). Los vectores del
 RAG siguen en ChromaDB; los PDF siguen en carpetas (datos/docs/...).
 
-Tablas (17):
+REGLA DEL ESQUEMA v7: ninguna clave primaria ni foranea admite NULL. Una
+relacion opcional no se guarda como una FK vacia: se guarda como una fila que
+existe o no existe en una tabla de vinculo cuyas claves si son obligatorias.
+
+Tablas (20):
   ESTRUCTURA ACADEMICA
     facultades(id, nombre)
     carreras(id, facultad_id -> facultades, nombre)
     cursos(id, carrera_id -> carreras, nombre)
     curso_docente(curso_id -> cursos, usuario_id -> usuarios)          N:M
-  USUARIOS Y ACCESO
+  IDENTIDAD Y ACTORES
     roles(id, nombre)
     usuarios(id, usuario, nombre, correo, password, rol_id -> roles, activo, creado_en)
     usuario_carrera(usuario_id -> usuarios, carrera_id -> carreras)   N:M
     sesiones(token, usuario_id -> usuarios, creado_en, expira_en)
+    actores(id, tipo)        <- QUIEN hizo algo: un usuario, el sistema, alguien
+                                sin sesion o un origen historico no identificado
+    actor_usuario(actor_id -> actores, usuario_id -> usuarios)
+                             <- solo existe para los actores de tipo 'usuario'
   DOCUMENTOS DEL RAG
-    documentos(id, carrera_id, curso_id (NULL = global), nombre, activo,
-               vigencia, creado_en)   <- vigencia: periodo al que se refiere la fuente
+    documentos(id, carrera_id -> carreras, nombre, ambito, activo, vigencia,
+               creado_en)    <- ambito: 'general' (normativa de la carrera) o 'curso'
+    documento_curso(documento_id -> documentos, curso_id -> cursos)
+                             <- solo existe si el documento es de un curso
     documento_versiones(id, documento_id -> documentos, numero, ruta,
-                        fragmentos, subido_por -> usuarios, subido_en,
-                        restaurada_de)  <- numero de la version que se restauro
-  CONFIGURACION DEL SISTEMA (la edita el administrador desde la interfaz)
-    parametros(clave, valor, tipo, minimo, maximo, descripcion,
-               actualizado_por -> usuarios, actualizado_en)
+                        fragmentos, actor_id -> actores, subido_en, restaurada_de)
   CHAT
     conversaciones(id, usuario_id -> usuarios, titulo, iniciada_en,
                    resumen, resumen_hasta)   <- memoria conversacional
-    mensajes(id, conversacion_id -> conversaciones, rol, texto, citas, creado_en)
+    mensajes(id, conversacion_id -> conversaciones, rol, texto, creado_en)
     citas_mensaje(id, mensaje_id -> mensajes, documento_version_id ->
                   documento_versiones, pagina, seccion)
                   <- cada cita apunta a la VERSION EXACTA del documento usado
-  ANALITICA Y AUDITORIA
-    consulta_eventos(id, carrera_id, curso_id, modo, categoria, con_respaldo,
-                     origen, dia)
+  ANALITICA
+    consulta_eventos(id, carrera_id -> carreras, modo, categoria,
+                     con_respaldo, origen, dia)
                   <- analitica MINIMIZADA: sin pregunta literal, sin usuario y
                      con la fecha truncada al dia. Es lo unico que lee el panel.
-    consultas(...)  <- LEGADO (v5): pregunta literal + usuario. Ya no se escribe
-                     ni se lee; se conserva hasta definir su retencion.
-    logs(id, usuario_id, accion, detalle, creado_en)
+    evento_curso(evento_id -> consulta_eventos, curso_id -> cursos)
+                  <- solo existe si la consulta fue sobre un curso
+  AUDITORIA Y CONFIGURACION
+    logs(id, actor_id -> actores, accion, detalle, creado_en)
+    parametros(clave, valor, tipo, minimo, maximo, descripcion,
+               actualizado_por_actor_id -> actores, actualizado_en)
 
-Migraciones: aditivas y versionadas con PRAGMA user_version. Antes de migrar
-una base existente se guarda una copia en datos/respaldos/.
+`ambito`, `modo` y `tipo` son DISCRIMINADORES: dicen de que clase es la fila y
+no cambian despues de crearla. Los disparadores impiden un vinculo que los
+contradiga (ver _crear_disparadores).
 
+Migraciones: versionadas con PRAGMA user_version. Una base v5 o v6 pasa a v7
+construyendo la base nueva en OTRO archivo; la original solo se reemplaza si
+la nueva supera las comprobaciones. Antes se guarda una copia en
+datos/respaldos/. La tabla `consultas` (legado v5) y el JSON de citas de
+`mensajes` no se pierden: se mueven a datos/archivo_v6.db.
 """
 import json
 import os
@@ -57,10 +72,15 @@ from nucleo import categorias, config
 DB = os.path.join(config.DATOS, "sistema.db")
 DOCS = os.path.join(config.DATOS, "docs")
 RESPALDOS = os.path.join(config.DATOS, "respaldos")
+ARCHIVO = os.path.join(config.DATOS, "archivo_v6.db")
 CONSULTAS_VIEJA = os.path.join(config.DATOS, "consultas.db")
 
-VERSION_ESQUEMA = 6
-ROLES = ("estudiante", "docente", "coordinacion", "administrador")
+VERSION_ESQUEMA = 7
+# Tres roles. La coordinacion asume tambien la administracion del sistema
+# (carreras, usuarios y configuracion): no hay un rol de administrador aparte.
+ROLES = ("estudiante", "docente", "coordinacion")
+# actores que no son una cuenta: hay exactamente uno de cada tipo
+ACTORES_FIJOS = ("sistema", "anonimo", "historico")
 FACULTAD_POR_DEFECTO = "Ingenierías y Arquitectura"
 CARRERA_POR_DEFECTO = "computacion"
 
@@ -102,19 +122,24 @@ def _fecha(col):
 
 
 # ---------- creacion del esquema ----------
-def _crear_tablas(c):
+def _crear_tablas(c, disparadores=True):
+    """
+    Esquema v7. Toda clave primaria lleva NOT NULL explicito (en SQLite una
+    PRIMARY KEY de texto admitiria NULL si no se declara) y toda clave foranea
+    tambien.
+    """
     # --- estructura academica ---
     c.execute("""CREATE TABLE IF NOT EXISTS facultades (
-        id      INTEGER PRIMARY KEY,
+        id      INTEGER PRIMARY KEY NOT NULL,
         nombre  TEXT UNIQUE NOT NULL CHECK (length(trim(nombre)) > 0)
     )""")
     c.execute("""CREATE TABLE IF NOT EXISTS carreras (
-        id           INTEGER PRIMARY KEY,
+        id           INTEGER PRIMARY KEY NOT NULL,
         facultad_id  INTEGER NOT NULL REFERENCES facultades(id) ON DELETE RESTRICT,
         nombre       TEXT UNIQUE NOT NULL CHECK (length(trim(nombre)) > 0)
     )""")
     c.execute("""CREATE TABLE IF NOT EXISTS cursos (
-        id          INTEGER PRIMARY KEY,
+        id          INTEGER PRIMARY KEY NOT NULL,
         carrera_id  INTEGER NOT NULL REFERENCES carreras(id) ON DELETE CASCADE,
         nombre      TEXT NOT NULL CHECK (length(trim(nombre)) > 0),
         UNIQUE (carrera_id, nombre)
@@ -126,13 +151,13 @@ def _crear_tablas(c):
         PRIMARY KEY (curso_id, usuario_id)
     )""")
 
-    # --- usuarios y acceso ---
+    # --- identidad y actores ---
     c.execute("""CREATE TABLE IF NOT EXISTS roles (
-        id      INTEGER PRIMARY KEY,
+        id      INTEGER PRIMARY KEY NOT NULL,
         nombre  TEXT UNIQUE NOT NULL
     )""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS usuarios (
-        id        INTEGER PRIMARY KEY,
+        id        INTEGER PRIMARY KEY NOT NULL,
         usuario   TEXT UNIQUE NOT NULL CHECK (length(trim(usuario)) > 0),
         nombre    TEXT NOT NULL,
         correo    TEXT UNIQUE NOT NULL CHECK (correo LIKE '%_@_%._%'),
@@ -148,46 +173,73 @@ def _crear_tablas(c):
         PRIMARY KEY (usuario_id, carrera_id)
     )""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS sesiones (
-        token       TEXT PRIMARY KEY,
+        token       TEXT PRIMARY KEY NOT NULL,
         usuario_id  INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
         {_fecha("creado_en")},
         expira_en   DATETIME NOT NULL CHECK (expira_en IS datetime(expira_en))
     )""")
+    # ACTOR: quien hizo una accion que se audita. Puede ser una cuenta
+    # ('usuario'), una tarea automatica ('sistema'), alguien sin sesion
+    # ('anonimo') o un origen que la base anterior no registro ('historico').
+    # Asi la auditoria nunca necesita una FK vacia ni un usuario ficticio.
+    tipos = ", ".join(f"'{t}'" for t in ("usuario",) + ACTORES_FIJOS)
+    c.execute(f"""CREATE TABLE IF NOT EXISTS actores (
+        id    INTEGER PRIMARY KEY NOT NULL,
+        tipo  TEXT NOT NULL CHECK (tipo IN ({tipos}))
+    )""")
+    # de 'sistema', 'anonimo' e 'historico' solo puede haber un actor
+    c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ux_actor_fijo
+        ON actores (tipo) WHERE tipo <> 'usuario'""")
+    # la cuenta de un actor de tipo 'usuario'. Si la cuenta se elimina, el
+    # vinculo cae (CASCADE) y el actor queda como "usuario eliminado": lo que
+    # hizo sigue atribuido a alguien distinto del sistema, sin datos personales.
+    c.execute("""CREATE TABLE IF NOT EXISTS actor_usuario (
+        actor_id    INTEGER PRIMARY KEY NOT NULL REFERENCES actores(id) ON DELETE RESTRICT,
+        usuario_id  INTEGER NOT NULL UNIQUE REFERENCES usuarios(id) ON DELETE CASCADE
+    )""")
 
     # --- documentos del RAG ---
-    # el DOCUMENTO es la entidad estable ("Reglamento de Practicum");
-    # cada vez que se sube de nuevo se agrega una VERSION. curso_id NULL = global.
+    # el DOCUMENTO es la entidad estable ("Reglamento de Practicum"); cada vez
+    # que se sube de nuevo se agrega una VERSION.
     c.execute(f"""CREATE TABLE IF NOT EXISTS documentos (
-        id          INTEGER PRIMARY KEY,
+        id          INTEGER PRIMARY KEY NOT NULL,
         carrera_id  INTEGER NOT NULL REFERENCES carreras(id) ON DELETE CASCADE,
-        curso_id    INTEGER REFERENCES cursos(id) ON DELETE CASCADE,
         nombre      TEXT NOT NULL,
+        ambito      TEXT NOT NULL CHECK (ambito IN ('general', 'curso')),
         activo      INTEGER NOT NULL DEFAULT 1 CHECK (activo IN (0, 1)),
         vigencia    TEXT,           -- p. ej. "Periodo abril-agosto 2024 (historico)"
         {_fecha("creado_en")}
     )""")
-    # UNIQUE normal no sirve aqui: en SQLite dos NULL no se consideran iguales.
-    # Con IFNULL, dos documentos globales con el mismo nombre si chocan.
-    c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ux_documento_ambito
-        ON documentos (carrera_id, IFNULL(curso_id, 0), nombre)""")
+    # dos documentos generales de una carrera no pueden llamarse igual. (Para
+    # los de un curso lo comprueba el disparador de documento_curso.)
+    c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ux_documento_general
+        ON documentos (carrera_id, nombre) WHERE ambito = 'general'""")
+    # el curso de un documento de ambito 'curso'. RESTRICT: no se elimina un
+    # curso que tiene documentos (si el vinculo cayera en cascada, su material
+    # pasaria a tratarse como normativa general).
+    c.execute("""CREATE TABLE IF NOT EXISTS documento_curso (
+        documento_id  INTEGER PRIMARY KEY NOT NULL REFERENCES documentos(id) ON DELETE CASCADE,
+        curso_id      INTEGER NOT NULL REFERENCES cursos(id) ON DELETE RESTRICT
+    )""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS documento_versiones (
-        id            INTEGER PRIMARY KEY,
+        id            INTEGER PRIMARY KEY NOT NULL,
         documento_id  INTEGER NOT NULL REFERENCES documentos(id) ON DELETE CASCADE,
         numero        INTEGER NOT NULL CHECK (numero >= 1),
         ruta          TEXT UNIQUE NOT NULL,
         fragmentos    INTEGER NOT NULL DEFAULT 0 CHECK (fragmentos >= 0),
-        subido_por    INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+        actor_id      INTEGER NOT NULL REFERENCES actores(id) ON DELETE RESTRICT,
         {_fecha("subido_en")},
-        restaurada_de INTEGER,      -- NULL = subida normal; N = copia de la version N
+        restaurada_de INTEGER,      -- dato informativo: numero de la version copiada
         UNIQUE (documento_id, numero)
     )""")
 
     # --- chat ---
     # resumen / resumen_hasta: memoria conversacional. Los mensajes antiguos
     # (los que ya no entran en la ventana reciente) se condensan en `resumen`;
-    # `resumen_hasta` es el id del ultimo mensaje incluido en el.
+    # `resumen_hasta` es una marca de avance: los mensajes con id menor o igual
+    # ya estan resumidos (0 = ninguno todavia).
     c.execute(f"""CREATE TABLE IF NOT EXISTS conversaciones (
-        id             INTEGER PRIMARY KEY,
+        id             INTEGER PRIMARY KEY NOT NULL,
         usuario_id     INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
         titulo         TEXT NOT NULL,
         {_fecha("iniciada_en")},
@@ -195,19 +247,16 @@ def _crear_tablas(c):
         resumen_hasta  INTEGER NOT NULL DEFAULT 0
     )""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS mensajes (
-        id               INTEGER PRIMARY KEY,
+        id               INTEGER PRIMARY KEY NOT NULL,
         conversacion_id  INTEGER NOT NULL REFERENCES conversaciones(id) ON DELETE CASCADE,
         rol              TEXT NOT NULL CHECK (rol IN ('user', 'bot')),
         texto            TEXT NOT NULL,
-        citas            TEXT,              -- JSON de citas (solo mensajes del bot)
         {_fecha("creado_en")}
     )""")
-
-    # cita NORMALIZADA: mensaje -> version exacta del PDF -> pagina. El JSON de
-    # mensajes.citas se conserva para los mensajes anteriores a la v6.
+    # cita: mensaje -> version exacta del PDF -> pagina.
     # RESTRICT: no se puede borrar una version que respalda una respuesta.
     c.execute("""CREATE TABLE IF NOT EXISTS citas_mensaje (
-        id                    INTEGER PRIMARY KEY,
+        id                    INTEGER PRIMARY KEY NOT NULL,
         mensaje_id            INTEGER NOT NULL REFERENCES mensajes(id) ON DELETE CASCADE,
         documento_version_id  INTEGER NOT NULL
                               REFERENCES documento_versiones(id) ON DELETE RESTRICT,
@@ -216,18 +265,17 @@ def _crear_tablas(c):
         UNIQUE (mensaje_id, documento_version_id, pagina, seccion)
     )""")
 
-    # --- analitica y auditoria ---
+    # --- analitica ---
     # consulta_eventos: lo UNICO que alimenta el panel de metricas. Datos
     # minimizados: categoria de un vocabulario cerrado (nucleo/categorias.py),
     # sin pregunta literal, sin usuario y con la fecha truncada al dia (para
     # que no se pueda cruzar por hora exacta con los mensajes del chat).
     # origen: 'chat' = consulta real; 'migracion' = derivada de la tabla
-    # consultas al pasar a v6; 'sintetico' = datos de demostracion.
+    # consultas de la v5; 'sintetico' = datos de demostracion.
     lista = ", ".join(f"'{k}'" for k in categorias.CLAVES)
     c.execute(f"""CREATE TABLE IF NOT EXISTS consulta_eventos (
-        id            INTEGER PRIMARY KEY,
+        id            INTEGER PRIMARY KEY NOT NULL,
         carrera_id    INTEGER NOT NULL REFERENCES carreras(id) ON DELETE RESTRICT,
-        curso_id      INTEGER REFERENCES cursos(id) ON DELETE SET NULL,
         modo          TEXT NOT NULL CHECK (modo IN ('general', 'curso', 'ambos')),
         categoria     TEXT NOT NULL CHECK (categoria IN ({lista})),
         con_respaldo  INTEGER NOT NULL CHECK (con_respaldo IN (0, 1)),
@@ -236,38 +284,32 @@ def _crear_tablas(c):
         dia           DATE NOT NULL DEFAULT (date('now','localtime'))
                       CHECK (dia IS date(dia))
     )""")
-    # LEGADO v5: guarda la pregunta literal ligada al usuario. Desde la v6 no
-    # se escribe ni se lee; no se borra hasta definir la politica de retencion.
-    c.execute(f"""CREATE TABLE IF NOT EXISTS consultas (
-        id          INTEGER PRIMARY KEY,
-        carrera_id  INTEGER NOT NULL REFERENCES carreras(id) ON DELETE CASCADE,
-        curso_id    INTEGER REFERENCES cursos(id) ON DELETE SET NULL,
-        usuario_id  INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
-        modo        TEXT NOT NULL CHECK (modo IN ('general', 'curso', 'ambos')),
-        pregunta    TEXT NOT NULL,
-        respondida  INTEGER NOT NULL CHECK (respondida IN (0, 1)),
-        {_fecha("creado_en")}
-    )""")
-    # bitacora: quien hizo que y cuando (login, altas, bajas, documentos...)
-    c.execute(f"""CREATE TABLE IF NOT EXISTS logs (
-        id          INTEGER PRIMARY KEY,
-        usuario_id  INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
-        accion      TEXT NOT NULL,
-        detalle     TEXT,
-        {_fecha("creado_en")}
+    # el curso de una consulta hecha en modo 'curso' o 'ambos'. RESTRICT: no se
+    # elimina un curso que tiene consultas registradas.
+    c.execute("""CREATE TABLE IF NOT EXISTS evento_curso (
+        evento_id  INTEGER PRIMARY KEY NOT NULL REFERENCES consulta_eventos(id) ON DELETE CASCADE,
+        curso_id   INTEGER NOT NULL REFERENCES cursos(id) ON DELETE RESTRICT
     )""")
 
-    # --- configuracion del sistema ---
+    # --- auditoria y configuracion ---
+    # bitacora: quien hizo que y cuando (login, altas, bajas, documentos...)
+    c.execute(f"""CREATE TABLE IF NOT EXISTS logs (
+        id        INTEGER PRIMARY KEY NOT NULL,
+        actor_id  INTEGER NOT NULL REFERENCES actores(id) ON DELETE RESTRICT,
+        accion    TEXT NOT NULL,
+        detalle   TEXT,
+        {_fecha("creado_en")}
+    )""")
     # parametros que antes estaban escritos en el codigo. tipo + minimo/maximo
     # permiten validar el valor antes de guardarlo.
     c.execute(f"""CREATE TABLE IF NOT EXISTS parametros (
-        clave            TEXT PRIMARY KEY,
-        valor            TEXT NOT NULL,
-        tipo             TEXT NOT NULL CHECK (tipo IN ('entero', 'decimal', 'texto')),
-        minimo           REAL,
-        maximo           REAL,
-        descripcion      TEXT NOT NULL,
-        actualizado_por  INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+        clave                     TEXT PRIMARY KEY NOT NULL,
+        valor                     TEXT NOT NULL,
+        tipo                      TEXT NOT NULL CHECK (tipo IN ('entero', 'decimal', 'texto')),
+        minimo                    REAL,
+        maximo                    REAL,
+        descripcion               TEXT NOT NULL,
+        actualizado_por_actor_id  INTEGER NOT NULL REFERENCES actores(id) ON DELETE RESTRICT,
         {_fecha("actualizado_en")}
     )""")
 
@@ -275,88 +317,106 @@ def _crear_tablas(c):
     for sql in (
         "CREATE INDEX IF NOT EXISTS ix_cursos_carrera ON cursos(carrera_id)",
         "CREATE INDEX IF NOT EXISTS ix_curso_docente_usuario ON curso_docente(usuario_id)",
+        "CREATE INDEX IF NOT EXISTS ix_documento_curso ON documento_curso(curso_id)",
         "CREATE INDEX IF NOT EXISTS ix_versiones_doc ON documento_versiones(documento_id)",
         "CREATE INDEX IF NOT EXISTS ix_conv_usuario ON conversaciones(usuario_id)",
         "CREATE INDEX IF NOT EXISTS ix_mensajes_conv ON mensajes(conversacion_id)",
-        "CREATE INDEX IF NOT EXISTS ix_consultas_carrera ON consultas(carrera_id, curso_id)",
         "CREATE INDEX IF NOT EXISTS ix_logs_fecha ON logs(creado_en)",
         "CREATE INDEX IF NOT EXISTS ix_citas_mensaje ON citas_mensaje(mensaje_id)",
         "CREATE INDEX IF NOT EXISTS ix_citas_version ON citas_mensaje(documento_version_id)",
-        "CREATE INDEX IF NOT EXISTS ix_eventos_ambito ON consulta_eventos(carrera_id, curso_id, dia)",
+        "CREATE INDEX IF NOT EXISTS ix_eventos_carrera ON consulta_eventos(carrera_id, dia)",
+        "CREATE INDEX IF NOT EXISTS ix_evento_curso ON evento_curso(curso_id)",
     ):
         c.execute(sql)
-    _crear_disparadores(c)
+    if disparadores:
+        _crear_disparadores(c)
 
 
 def _crear_disparadores(c):
     """
-    Reglas de integridad que una FK sola no expresa (la BD las exige aunque el
-    codigo de la aplicacion falle):
-      - un documento o un evento de un curso debe ser de la carrera de ese curso;
+    Reglas de integridad que una clave foranea sola no expresa. La base las
+    exige aunque el codigo de la aplicacion falle:
+
+      - el vinculo documento-curso solo existe para un documento de ambito
+        'curso', con un curso de su misma carrera y sin repetir el nombre
+        dentro del curso;
+      - el vinculo evento-curso solo existe para una consulta que no es de
+        modo 'general', con un curso de su misma carrera;
+      - el vinculo actor-usuario solo existe para un actor de tipo 'usuario';
+      - los vinculos no se modifican ni se quitan sueltos (solo desaparecen
+        junto con la fila a la que pertenecen);
+      - `ambito`, `modo`, `tipo`, la carrera y el nombre de un documento no
+        cambian despues de creados;
       - solo se asigna a un curso a un DOCENTE que pertenece a su carrera.
+
+    Lo que NO se puede exigir aqui: que una fila de ambito 'curso' TENGA su
+    vinculo (la fila madre se inserta primero). Eso lo garantiza el codigo
+    dentro de una transaccion y lo comprueba revisar_integridad().
     """
-    def curso_de_la_carrera(nombre, tabla, cuando):
-        c.execute(f"""CREATE TRIGGER IF NOT EXISTS {nombre}
-            BEFORE {cuando} ON {tabla}
-            WHEN NEW.curso_id IS NOT NULL
-            BEGIN
-              SELECT RAISE(ABORT, 'El curso no pertenece a la carrera indicada.')
-              WHERE NOT EXISTS (SELECT 1 FROM cursos
-                                WHERE id = NEW.curso_id AND carrera_id = NEW.carrera_id);
-            END""")
+    def regla(nombre, cuando, *comprobaciones):
+        cuerpo = " ".join(f"SELECT RAISE(ABORT, '{mensaje}') WHERE {condicion};"
+                          for mensaje, condicion in comprobaciones)
+        c.execute(f"CREATE TRIGGER IF NOT EXISTS {nombre} BEFORE {cuando} BEGIN {cuerpo} END")
 
-    for tabla in ("documentos", "consulta_eventos"):
-        curso_de_la_carrera(f"trg_{tabla}_curso_carrera_ins", tabla, "INSERT")
-        curso_de_la_carrera(f"trg_{tabla}_curso_carrera_upd", tabla,
-                            "UPDATE OF carrera_id, curso_id")
+    # --- documento_curso ---
+    regla("trg_documento_curso_ins", "INSERT ON documento_curso",
+          ("El vinculo exige un documento de ambito curso y un curso de su misma carrera.",
+           """NOT EXISTS (SELECT 1 FROM documentos d JOIN cursos cu ON cu.carrera_id = d.carrera_id
+                          WHERE d.id = NEW.documento_id AND cu.id = NEW.curso_id
+                            AND d.ambito = 'curso')"""),
+          ("Ya existe un documento con ese nombre en el curso.",
+           """EXISTS (SELECT 1 FROM documento_curso dc JOIN documentos d ON d.id = dc.documento_id
+                      WHERE dc.curso_id = NEW.curso_id
+                        AND d.nombre = (SELECT nombre FROM documentos WHERE id = NEW.documento_id))"""))
+    regla("trg_documento_curso_upd", "UPDATE ON documento_curso",
+          ("El curso de un documento no se cambia.", "1"))
+    regla("trg_documento_curso_del", "DELETE ON documento_curso",
+          ("El vinculo con el curso solo se quita al eliminar el documento.",
+           "EXISTS (SELECT 1 FROM documentos WHERE id = OLD.documento_id)"))
+    regla("trg_documentos_fijo", "UPDATE OF carrera_id, nombre, ambito ON documentos",
+          ("La carrera, el nombre y el ambito de un documento no cambian.",
+           """NEW.carrera_id IS NOT OLD.carrera_id OR NEW.nombre IS NOT OLD.nombre
+              OR NEW.ambito IS NOT OLD.ambito"""))
 
-    c.execute("""CREATE TRIGGER IF NOT EXISTS trg_curso_docente_ins
-        BEFORE INSERT ON curso_docente
-        BEGIN
-          SELECT RAISE(ABORT, 'Solo se asigna un docente de la carrera del curso.')
-          WHERE NOT EXISTS (
-            SELECT 1 FROM usuarios u
-            JOIN roles r            ON r.id = u.rol_id
-            JOIN usuario_carrera uc ON uc.usuario_id = u.id
-            JOIN cursos cu          ON cu.carrera_id = uc.carrera_id
-            WHERE u.id = NEW.usuario_id AND r.nombre = 'docente' AND cu.id = NEW.curso_id);
-        END""")
+    # --- evento_curso ---
+    regla("trg_evento_curso_ins", "INSERT ON evento_curso",
+          ("El vinculo exige una consulta con curso y un curso de su misma carrera.",
+           """NOT EXISTS (SELECT 1 FROM consulta_eventos e JOIN cursos cu ON cu.carrera_id = e.carrera_id
+                          WHERE e.id = NEW.evento_id AND cu.id = NEW.curso_id
+                            AND e.modo <> 'general')"""))
+    regla("trg_evento_curso_upd", "UPDATE ON evento_curso",
+          ("El curso de una consulta registrada no se cambia.", "1"))
+    regla("trg_evento_curso_del", "DELETE ON evento_curso",
+          ("El vinculo con el curso solo se quita al eliminar el evento.",
+           "EXISTS (SELECT 1 FROM consulta_eventos WHERE id = OLD.evento_id)"))
+    regla("trg_consulta_eventos_fijo", "UPDATE OF carrera_id, modo ON consulta_eventos",
+          ("La carrera y el modo de una consulta registrada no cambian.",
+           "NEW.carrera_id IS NOT OLD.carrera_id OR NEW.modo IS NOT OLD.modo"))
+
+    # --- actores ---
+    regla("trg_actor_usuario_ins", "INSERT ON actor_usuario",
+          ("Solo un actor de tipo usuario se vincula con una cuenta.",
+           "NOT EXISTS (SELECT 1 FROM actores WHERE id = NEW.actor_id AND tipo = 'usuario')"))
+    regla("trg_actor_usuario_upd", "UPDATE ON actor_usuario",
+          ("El vinculo entre un actor y su cuenta no se cambia.", "1"))
+    regla("trg_actor_usuario_del", "DELETE ON actor_usuario",
+          ("El vinculo con la cuenta solo se quita al eliminar la cuenta.",
+           "EXISTS (SELECT 1 FROM usuarios WHERE id = OLD.usuario_id)"))
+    regla("trg_actores_fijo", "UPDATE OF tipo ON actores",
+          ("El tipo de un actor no cambia.", "NEW.tipo IS NOT OLD.tipo"))
+
+    # --- curso_docente ---
+    regla("trg_curso_docente_ins", "INSERT ON curso_docente",
+          ("Solo se asigna un docente de la carrera del curso.",
+           """NOT EXISTS (
+                SELECT 1 FROM usuarios u
+                JOIN roles r            ON r.id = u.rol_id
+                JOIN usuario_carrera uc ON uc.usuario_id = u.id
+                JOIN cursos cu          ON cu.carrera_id = uc.carrera_id
+                WHERE u.id = NEW.usuario_id AND r.nombre = 'docente' AND cu.id = NEW.curso_id)"""))
 
 
-def _migrar_si_hace_falta(c):
-    """
-    Lleva una sistema.db antigua a la version actual del esquema.
-      v1 -> se recrea entera (era otro modelo y solo tenia datos demo).
-      v2 -> v3: cambios aditivos. Las tablas nuevas las crea _crear_tablas;
-               aqui solo se agrega la columna nueva. No se pierde nada.
-      v3 -> v4: columnas del resumen de la memoria conversacional.
-      v4 -> v5: vigencia de cada documento.
-      v5 -> v6: citas_mensaje y consulta_eventos (tablas nuevas, las crea
-               _crear_tablas) y reglas de integridad. Los datos existentes se
-               copian a las tablas nuevas en _rellenar_v6; no se borra nada.
-    """
-    version = c.execute("PRAGMA user_version").fetchone()[0]
-    tablas = [f[0] for f in c.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-    if version < 2 and tablas:
-        print("[bd] Esquema v1 detectado: se recrea sistema.db.")
-        c.execute("PRAGMA foreign_keys = OFF")
-        for t in tablas:
-            c.execute(f'DROP TABLE IF EXISTS "{t}"')
-        c.execute("PRAGMA foreign_keys = ON")
-        return
-    if version == 2:
-        print("[bd] Migrando sistema.db de v2 a v3.")
-        c.execute("ALTER TABLE documento_versiones ADD COLUMN restaurada_de INTEGER")
-    if version in (2, 3):
-        print("[bd] Migrando sistema.db a v4 (memoria conversacional).")
-        c.execute("ALTER TABLE conversaciones ADD COLUMN resumen TEXT")
-        c.execute("ALTER TABLE conversaciones ADD COLUMN resumen_hasta INTEGER NOT NULL DEFAULT 0")
-    if version in (2, 3, 4):
-        print("[bd] Migrando sistema.db a v5 (vigencia de documentos).")
-        c.execute("ALTER TABLE documentos ADD COLUMN vigencia TEXT")
-
-
+# ---------- migraciones ----------
 def _respaldar(version):
     """
     Copia consistente de sistema.db ANTES de migrarla (API de backup de SQLite,
@@ -387,49 +447,279 @@ def _version_en_disco():
     return version, hay
 
 
-def _rellenar_v6(c):
-    """
-    Paso de datos de v5 a v6. Solo AGREGA filas a las tablas nuevas:
-      - citas_mensaje: de cada cita guardada en el JSON de mensajes.citas, si
-        su documento y version siguen existiendo.
-      - consulta_eventos: una fila por cada consulta antigua, ya sin pregunta
-        ni usuario (solo su categoria) y marcada con origen 'migracion'.
-    La tabla consultas queda intacta. Es repetible: no duplica filas.
-    """
-    for mid, crudo in c.execute(
-            "SELECT id, citas FROM mensajes WHERE citas IS NOT NULL").fetchall():
-        try:
-            citas = json.loads(crudo) or []
-        except ValueError:
-            continue
-        for ci in citas:
-            vid = _id(c, "SELECT id FROM documento_versiones WHERE documento_id=? AND numero=?",
-                      (ci.get("documento_id"), ci.get("version")))
-            if vid and isinstance(ci.get("pagina"), int) and ci["pagina"] >= 1:
-                c.execute("""INSERT OR IGNORE INTO citas_mensaje
-                             (mensaje_id, documento_version_id, pagina, seccion)
-                             VALUES (?,?,?,?)""", (mid, vid, ci["pagina"], ci.get("seccion") or ""))
+def _recrear_v1():
+    """El esquema v1 era otro modelo y solo tenia datos demo: se descarta."""
+    print("[bd] Esquema v1 detectado: se recrea sistema.db.")
+    c = sqlite3.connect(DB)
+    try:
+        for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                              "AND name NOT LIKE 'sqlite_%'").fetchall():
+            c.execute(f'DROP TABLE IF EXISTS "{t}"')
+        c.execute("PRAGMA user_version = 0")
+        c.commit()
+    finally:
+        c.close()
 
-    if _id(c, "SELECT 1 FROM consulta_eventos WHERE origen='migracion' LIMIT 1", ()):
+
+def _subir_a_v5(version):
+    """Columnas que agregaron las versiones 3, 4 y 5 (cambios aditivos, en sitio)."""
+    if version >= 5:
         return
-    for caid, cuid, modo, pregunta, respondida, creado in c.execute(
-            "SELECT carrera_id, curso_id, modo, pregunta, respondida, creado_en FROM consultas").fetchall():
-        c.execute("""INSERT INTO consulta_eventos
-                     (carrera_id, curso_id, modo, categoria, con_respaldo, origen, dia)
-                     VALUES (?,?,?,?,?,'migracion',date(?))""",
-                  (caid, cuid, modo, categorias.clasificar(pregunta), respondida, creado))
+    c = sqlite3.connect(DB)
+    try:
+        if version == 2:
+            c.execute("ALTER TABLE documento_versiones ADD COLUMN restaurada_de INTEGER")
+        if version in (2, 3):
+            c.execute("ALTER TABLE conversaciones ADD COLUMN resumen TEXT")
+            c.execute("ALTER TABLE conversaciones ADD COLUMN resumen_hasta INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE documentos ADD COLUMN vigencia TEXT")
+        c.commit()
+    finally:
+        c.close()
+
+
+def _migrar_a_v7(version):
+    """
+    Pasa una base v5 o v6 al esquema v7 SIN tocar el archivo original: la base
+    nueva se arma en otro archivo, se llenan sus tablas desde la anterior y
+    solo si supera las comprobaciones reemplaza a sistema.db. Si algo falla,
+    la base original queda exactamente como estaba.
+
+    Que cambia en los datos:
+      - documentos.curso_id       -> documentos.ambito + fila en documento_curso
+      - consulta_eventos.curso_id -> fila en evento_curso
+      - subido_por / usuario_id / actualizado_por -> actor_id. Cada cuenta
+        recibe su actor; lo que no tenia autor queda a nombre del actor
+        'historico' (no se le atribuye a nadie lo que no se sabe quien hizo).
+      - mensajes.citas (JSON) -> ya vive en citas_mensaje; el JSON se archiva.
+      - consultas (legado v5)  -> se archiva; si la base era v5, de ella se
+        derivan los eventos (categoria, sin pregunta ni usuario).
+    Los `id` se conservan: ChromaDB guarda documento_id y version en cada
+    fragmento, asi que el indice vectorial no cambia.
+    """
+    print(f"[bd] Migrando sistema.db de v{version} a v7 (claves sin valores nulos).")
+    nueva, archivo_tmp = DB + ".v7", ARCHIVO + ".tmp"
+    for ruta in (nueva, archivo_tmp):
+        if os.path.exists(ruta):
+            os.remove(ruta)
+    n = sqlite3.connect(nueva)
+    try:
+        _crear_tablas(n, disparadores=False)     # los disparadores van al final
+        n.execute("ATTACH DATABASE ? AS vieja", (DB,))
+
+        def hay(tabla):
+            return n.execute("SELECT 1 FROM vieja.sqlite_master WHERE type='table' AND name=?",
+                             (tabla,)).fetchone() is not None
+
+        def copiar(tabla, columnas, donde=""):
+            if hay(tabla):
+                n.execute(f"INSERT INTO {tabla} ({columnas}) SELECT {columnas} FROM vieja.{tabla} {donde}")
+
+        copiar("facultades", "id, nombre")
+        copiar("carreras", "id, facultad_id, nombre")
+        copiar("cursos", "id, carrera_id, nombre")
+        copiar("roles", "id, nombre")
+        copiar("usuarios", "id, usuario, nombre, correo, password, rol_id, activo, creado_en")
+        copiar("usuario_carrera", "usuario_id, carrera_id")
+        copiar("curso_docente", "curso_id, usuario_id")
+        if not hay("curso_docente"):
+            # en la v2 un docente gestionaba todos los cursos de su carrera
+            n.execute("""INSERT OR IGNORE INTO curso_docente (curso_id, usuario_id)
+                         SELECT cu.id, u.id FROM usuarios u
+                         JOIN roles r ON u.rol_id = r.id
+                         JOIN usuario_carrera uc ON uc.usuario_id = u.id
+                         JOIN cursos cu ON cu.carrera_id = uc.carrera_id
+                         WHERE r.nombre = 'docente'""")
+        copiar("sesiones", "token, usuario_id, creado_en, expira_en", "WHERE token IS NOT NULL")
+        copiar("conversaciones", "id, usuario_id, titulo, iniciada_en, resumen, resumen_hasta")
+        copiar("mensajes", "id, conversacion_id, rol, texto, creado_en")
+
+        # actores: los fijos y uno por cada cuenta
+        for tipo in ACTORES_FIJOS:
+            n.execute("INSERT INTO actores (tipo) VALUES (?)", (tipo,))
+        historico = n.execute("SELECT id FROM actores WHERE tipo='historico'").fetchone()[0]
+        for (uid,) in n.execute("SELECT id FROM usuarios ORDER BY id").fetchall():
+            _crear_actor(n, uid)
+
+        def actor(columna):
+            # `columna` va con el alias de su tabla (v.subido_por): sin alias, un nombre como
+            # usuario_id se confundiria con la columna de actor_usuario dentro de la subconsulta
+            return (f"IFNULL((SELECT au.actor_id FROM actor_usuario au WHERE au.usuario_id = {columna}), "
+                    f"{historico})")
+
+        # documentos: el curso pasa a la tabla de vinculo
+        n.execute("""INSERT INTO documentos (id, carrera_id, nombre, ambito, activo, vigencia, creado_en)
+                     SELECT id, carrera_id, nombre,
+                            CASE WHEN curso_id IS NULL THEN 'general' ELSE 'curso' END,
+                            activo, vigencia, creado_en
+                     FROM vieja.documentos""")
+        n.execute("""INSERT INTO documento_curso (documento_id, curso_id)
+                     SELECT id, curso_id FROM vieja.documentos WHERE curso_id IS NOT NULL""")
+        n.execute(f"""INSERT INTO documento_versiones
+                      (id, documento_id, numero, ruta, fragmentos, actor_id, subido_en, restaurada_de)
+                      SELECT v.id, v.documento_id, v.numero, v.ruta, v.fragmentos, {actor('v.subido_por')},
+                             v.subido_en, v.restaurada_de
+                      FROM vieja.documento_versiones v""")
+
+        # citas: las normalizadas (v6) y, por si alguna quedo solo en el JSON, esas tambien
+        copiar("citas_mensaje", "id, mensaje_id, documento_version_id, pagina, seccion")
+        for mid, crudo in n.execute(
+                "SELECT id, citas FROM vieja.mensajes WHERE citas IS NOT NULL").fetchall():
+            try:
+                citas = json.loads(crudo) or []
+            except ValueError:
+                continue
+            for ci in citas:
+                vid = _id(n, "SELECT id FROM documento_versiones WHERE documento_id=? AND numero=?",
+                          (ci.get("documento_id"), ci.get("version")))
+                if vid and isinstance(ci.get("pagina"), int) and ci["pagina"] >= 1:
+                    n.execute("""INSERT OR IGNORE INTO citas_mensaje
+                                 (mensaje_id, documento_version_id, pagina, seccion)
+                                 VALUES (?,?,?,?)""", (mid, vid, ci["pagina"], ci.get("seccion") or ""))
+
+        # analitica: un evento sin curso es, por definicion, de modo 'general'
+        if hay("consulta_eventos"):
+            n.execute("""INSERT INTO consulta_eventos (id, carrera_id, modo, categoria, con_respaldo, origen, dia)
+                         SELECT id, carrera_id, CASE WHEN curso_id IS NULL THEN 'general' ELSE modo END,
+                                categoria, con_respaldo, origen, dia
+                         FROM vieja.consulta_eventos""")
+            n.execute("""INSERT INTO evento_curso (evento_id, curso_id)
+                         SELECT id, curso_id FROM vieja.consulta_eventos
+                         WHERE curso_id IS NOT NULL AND modo <> 'general'""")
+        elif hay("consultas"):                     # base v5: los eventos se derivan del legado
+            for caid, cuid, modo, pregunta, respondida, creado in n.execute(
+                    """SELECT carrera_id, curso_id, modo, pregunta, respondida, creado_en
+                       FROM vieja.consultas ORDER BY id""").fetchall():
+                _insertar_evento(n, caid, cuid, modo, categorias.clasificar(pregunta),
+                                 respondida, "migracion", creado)
+
+        if hay("logs"):
+            n.execute(f"""INSERT INTO logs (id, actor_id, accion, detalle, creado_en)
+                          SELECT l.id, {actor('l.usuario_id')}, l.accion, l.detalle, l.creado_en
+                          FROM vieja.logs l""")
+        if hay("parametros"):
+            n.execute(f"""INSERT INTO parametros (clave, valor, tipo, minimo, maximo, descripcion,
+                                                  actualizado_por_actor_id, actualizado_en)
+                          SELECT p.clave, p.valor, p.tipo, p.minimo, p.maximo, p.descripcion,
+                                 {actor('p.actualizado_por')}, p.actualizado_en
+                          FROM vieja.parametros p WHERE p.clave IS NOT NULL""")
+
+        _archivar_legado(n, archivo_tmp, hay)
+        _crear_disparadores(n)
+        n.execute(f"PRAGMA user_version = {VERSION_ESQUEMA}")
+        n.commit()
+        n.execute("DETACH DATABASE vieja")
+
+        rotas = n.execute("PRAGMA foreign_key_check").fetchall()
+        estado = n.execute("PRAGMA integrity_check").fetchone()[0]
+        if rotas or estado != "ok":
+            raise RuntimeError(f"La base migrada no supera las comprobaciones: {rotas or estado}")
+    except Exception:
+        n.close()
+        for ruta in (nueva, archivo_tmp):
+            if os.path.exists(ruta):
+                os.remove(ruta)
+        print("[bd] La migracion a v7 fallo: sistema.db queda como estaba.")
+        raise
+    n.close()
+    if os.path.exists(archivo_tmp):
+        os.replace(archivo_tmp, ARCHIVO)
+        print(f"[bd] Datos de legado archivados en: {ARCHIVO}")
+    os.replace(nueva, DB)
+    print("[bd] Migracion a v7 completa.")
+
+
+def _archivar_legado(n, destino, hay):
+    """
+    Lo que sale del esquema principal no se borra: se copia a un archivo
+    SQLite aparte, sin relaciones, hasta que se defina su retencion.
+      - consultas_v5: pregunta literal y usuario de cada consulta antigua.
+      - mensajes_citas_json: copia en JSON de las citas de cada respuesta.
+    Solo se crea el archivo si hay algo que guardar.
+    """
+    consultas = n.execute("""
+        SELECT co.id, ca.nombre, cu.nombre, u.usuario, co.modo, co.pregunta, co.respondida, co.creado_en
+        FROM vieja.consultas co
+        LEFT JOIN vieja.carreras ca ON ca.id = co.carrera_id
+        LEFT JOIN vieja.cursos cu   ON cu.id = co.curso_id
+        LEFT JOIN vieja.usuarios u  ON u.id = co.usuario_id
+        ORDER BY co.id""").fetchall() if hay("consultas") else []
+    citas = n.execute("SELECT id, citas FROM vieja.mensajes WHERE citas IS NOT NULL ORDER BY id").fetchall()
+    if not consultas and not citas:
+        return
+    a = sqlite3.connect(destino)
+    try:
+        a.execute("""CREATE TABLE consultas_v5 (id INTEGER, carrera TEXT, curso TEXT, usuario TEXT,
+                     modo TEXT, pregunta TEXT, respondida INTEGER, creado_en TEXT)""")
+        a.execute("CREATE TABLE mensajes_citas_json (mensaje_id INTEGER, citas TEXT)")
+        a.executemany("INSERT INTO consultas_v5 VALUES (?,?,?,?,?,?,?,?)", consultas)
+        a.executemany("INSERT INTO mensajes_citas_json VALUES (?,?)", citas)
+        a.commit()
+    finally:
+        a.close()
+
+
+# ---------- actores ----------
+def _crear_actor(c, usuario_id):
+    """Da de alta el actor de una cuenta (se llama al crear el usuario)."""
+    aid = c.execute("INSERT INTO actores (tipo) VALUES ('usuario')").lastrowid
+    c.execute("INSERT INTO actor_usuario (actor_id, usuario_id) VALUES (?,?)", (aid, usuario_id))
+    return aid
+
+
+def _actor(c, usuario=None, si_no_hay="sistema"):
+    """
+    id del actor de una accion: el de la cuenta `usuario` o, si no hay cuenta,
+    el actor fijo indicado ('sistema' para tareas automaticas, 'anonimo' para
+    alguien sin sesion).
+    """
+    if usuario:
+        aid = _id(c, """SELECT au.actor_id FROM actor_usuario au
+                        JOIN usuarios u ON u.id = au.usuario_id WHERE u.usuario=?""", (usuario,))
+        if aid:
+            return aid
+    return _id(c, "SELECT id FROM actores WHERE tipo=?", (si_no_hay,))
+
+
+# nombre que se muestra de un actor; requiere en el FROM los alias a (actores),
+# au (actor_usuario) y u (usuarios)
+_NOMBRE_ACTOR = """CASE a.tipo WHEN 'usuario'  THEN IFNULL(u.usuario, 'usuario eliminado')
+                               WHEN 'sistema'  THEN 'sistema'
+                               WHEN 'anonimo'  THEN 'sin sesión'
+                               ELSE '—' END"""
+_JOIN_ACTOR = """JOIN actores a             ON a.id = {columna}
+                 LEFT JOIN actor_usuario au ON au.actor_id = a.id
+                 LEFT JOIN usuarios u       ON u.id = au.usuario_id"""
+
+
+def _insertar_evento(c, carrera_id, curso_id, modo, categoria, con_respaldo, origen="chat", dia=None):
+    """
+    Un evento de analitica y, si la consulta fue sobre un curso, su vinculo.
+    Sin curso el modo es 'general' (igual que decide rag.modo_efectivo).
+    """
+    if not curso_id:
+        modo = "general"
+    eid = c.execute("""INSERT INTO consulta_eventos (carrera_id, modo, categoria, con_respaldo, origen, dia)
+                       VALUES (?,?,?,?,?, IFNULL(date(?), date('now','localtime')))""",
+                    (carrera_id, modo, categoria, int(bool(con_respaldo)), origen, dia)).lastrowid
+    if modo != "general":
+        c.execute("INSERT INTO evento_curso (evento_id, curso_id) VALUES (?,?)", (eid, curso_id))
+    return eid
 
 
 def _seed(c):
     """
     Datos iniciales:
-    - roles fijos y la facultad por defecto.
+    - roles fijos, la facultad por defecto y los actores fijos.
     - carreras y cursos que ya existan como carpetas en datos/docs/ (asi no
       se pierde la estructura creada antes, p. ej. el curso 'Practicum 2').
-    (Los usuarios demo los siembra auth.py.)
+    (La primera cuenta de coordinacion la crea auth.py.)
     """
     for r in ROLES:
         c.execute("INSERT OR IGNORE INTO roles (nombre) VALUES (?)", (r,))
+    for tipo in ACTORES_FIJOS:
+        c.execute("INSERT INTO actores (tipo) SELECT ? WHERE NOT EXISTS "
+                  "(SELECT 1 FROM actores WHERE tipo = ?)", (tipo, tipo))
     c.execute("INSERT OR IGNORE INTO facultades (nombre) VALUES (?)", (FACULTAD_POR_DEFECTO,))
     fid = c.execute("SELECT id FROM facultades WHERE nombre=?",
                     (FACULTAD_POR_DEFECTO,)).fetchone()[0]
@@ -452,9 +742,10 @@ def _seed(c):
 
 def _importar_consultas_viejas(c):
     """
-    Las consultas antes vivian aisladas en datos/consultas.db. Si ese archivo
-    existe, se copian sus filas a la tabla consultas (ya relacionada) y el
-    archivo se renombra para no importarlo dos veces.
+    Las consultas de la primera version vivian aisladas en datos/consultas.db.
+    Si ese archivo existe, de cada fila se deriva un evento de analitica (su
+    categoria, sin la pregunta) y el archivo se renombra para no importarlo dos
+    veces. El archivo renombrado conserva los datos originales.
     """
     if not os.path.exists(CONSULTAS_VIEJA):
         return
@@ -466,43 +757,111 @@ def _importar_consultas_viejas(c):
     vieja.close()
     for ts, pregunta, respondida, ambito in filas:
         carrera, _, resto = (ambito or "").partition("|")
-        caid = c.execute("SELECT id FROM carreras WHERE nombre=?", (carrera,)).fetchone()
+        caid = _id(c, "SELECT id FROM carreras WHERE nombre=?", (carrera,))
         if not caid or not pregunta:
             continue
-        cuid, modo = None, "general"
+        cuid = None
         if resto.startswith("curso:"):
-            fila = c.execute("SELECT id FROM cursos WHERE carrera_id=? AND nombre=?",
-                             (caid[0], resto[6:])).fetchone()
-            cuid, modo = (fila[0] if fila else None), "ambos"
-        c.execute("INSERT INTO consultas (carrera_id, curso_id, modo, pregunta, respondida, creado_en) "
-                  "VALUES (?,?,?,?,?,datetime(?))",
-                  (caid[0], cuid, modo, pregunta, int(bool(respondida)), ts))
+            cuid = _id(c, "SELECT id FROM cursos WHERE carrera_id=? AND nombre=?", (caid, resto[6:]))
+        _insertar_evento(c, caid, cuid, "ambos", categorias.clasificar(pregunta),
+                         respondida, "migracion", ts)
     os.replace(CONSULTAS_VIEJA, CONSULTAS_VIEJA + ".migrada")
+
+
+def _hay_rol_administrador():
+    """True si la base en disco todavia tiene el rol administrador (linea base anterior)."""
+    if not os.path.exists(DB):
+        return False
+    c = sqlite3.connect(DB)
+    try:
+        hay_roles = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='roles'").fetchone()
+        return bool(hay_roles) and c.execute(
+            "SELECT 1 FROM roles WHERE nombre='administrador'").fetchone() is not None
+    finally:
+        c.close()
+
+
+def _unificar_roles(c):
+    """
+    Linea base de tres roles: el administrador se integra en coordinacion.
+    Quien era administrador conserva su cuenta, su contrasena y su rastro en la
+    auditoria; pasa a ser coordinacion de todas las carreras existentes (antes
+    trabajaba a nivel de sistema). No hace nada si la base ya tiene tres roles.
+    """
+    admin = _id(c, "SELECT id FROM roles WHERE nombre='administrador'", ())
+    if not admin:
+        return
+    coord = _id(c, "SELECT id FROM roles WHERE nombre='coordinacion'", ())
+    cuentas = c.execute("SELECT COUNT(*) FROM usuarios WHERE rol_id=?", (admin,)).fetchone()[0]
+    c.execute("""INSERT OR IGNORE INTO usuario_carrera (usuario_id, carrera_id)
+                 SELECT u.id, ca.id FROM usuarios u CROSS JOIN carreras ca WHERE u.rol_id=?""", (admin,))
+    c.execute("UPDATE usuarios SET rol_id=? WHERE rol_id=?", (coord, admin))
+    c.execute("DELETE FROM roles WHERE id=?", (admin,))
+    print(f"[bd] Rol administrador integrado en coordinacion ({cuentas} cuenta(s) actualizada(s)).")
 
 
 def inicializar():
     en_disco, hay_tablas = _version_en_disco()
-    if hay_tablas and 2 <= en_disco < VERSION_ESQUEMA:
+    respaldada = False
+    if hay_tablas and en_disco < 2:
+        _recrear_v1()
+    elif hay_tablas and en_disco < VERSION_ESQUEMA:
         _respaldar(en_disco)           # nunca se migra sin copia previa
+        respaldada = True
+        _subir_a_v5(en_disco)
+        _migrar_a_v7(en_disco)
+    if not respaldada and _hay_rol_administrador():
+        _respaldar(en_disco)           # tampoco se unifican los roles sin copia previa
     with transaccion() as c:
-        version_previa = c.execute("PRAGMA user_version").fetchone()[0]
-        _migrar_si_hace_falta(c)
         _crear_tablas(c)
         _seed(c)
+        _unificar_roles(c)
         _importar_consultas_viejas(c)
-        if 2 <= version_previa < 6:
-            print("[bd] Migrando sistema.db a v6 (citas por version y analitica minimizada).")
-            _rellenar_v6(c)
-        if version_previa == 2:
-            # en v2 un docente gestionaba todos los cursos de su carrera; al
-            # migrar se le asignan esos cursos para que no pierda el acceso
-            c.execute("""INSERT OR IGNORE INTO curso_docente (curso_id, usuario_id)
-                         SELECT cu.id, u.id FROM usuarios u
-                         JOIN roles r ON u.rol_id = r.id
-                         JOIN usuario_carrera uc ON uc.usuario_id = u.id
-                         JOIN cursos cu ON cu.carrera_id = uc.carrera_id
-                         WHERE r.nombre = 'docente'""")
         c.execute(f"PRAGMA user_version = {VERSION_ESQUEMA}")
+
+
+# ---------- comprobaciones del esquema ----------
+def claves_que_admiten_nulo():
+    """
+    Claves primarias o foraneas declaradas sin NOT NULL: ["tabla.columna", ...].
+    En el esquema v7 debe devolver una lista vacia.
+    """
+    malas = []
+    with transaccion() as c:
+        tablas = [f[0] for f in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        for t in tablas:
+            columnas = {f[1]: f for f in c.execute(f'PRAGMA table_info("{t}")')}
+            claves = {nombre for nombre, f in columnas.items() if f[5]}          # pk
+            claves |= {f[3] for f in c.execute(f'PRAGMA foreign_key_list("{t}")')}  # fk
+            malas += [f"{t}.{col}" for col in sorted(claves) if not columnas[col][3]]
+    return malas
+
+
+def revisar_integridad():
+    """
+    Reglas que la base no puede exigir sola (ver _crear_disparadores) y estado
+    de las claves foraneas. Devuelve {problema: cantidad}; vacio = todo bien.
+    """
+    comprobaciones = {
+        "documentos de curso sin su curso":
+            """SELECT COUNT(*) FROM documentos d WHERE d.ambito = 'curso'
+               AND NOT EXISTS (SELECT 1 FROM documento_curso WHERE documento_id = d.id)""",
+        "consultas con curso sin su curso":
+            """SELECT COUNT(*) FROM consulta_eventos e WHERE e.modo <> 'general'
+               AND NOT EXISTS (SELECT 1 FROM evento_curso WHERE evento_id = e.id)""",
+        "cuentas sin actor":
+            """SELECT COUNT(*) FROM usuarios u
+               WHERE NOT EXISTS (SELECT 1 FROM actor_usuario WHERE usuario_id = u.id)""",
+        "documentos sin ninguna version":
+            """SELECT COUNT(*) FROM documentos d
+               WHERE NOT EXISTS (SELECT 1 FROM documento_versiones WHERE documento_id = d.id)""",
+    }
+    with transaccion() as c:
+        problemas = {nombre: c.execute(sql).fetchone()[0] for nombre, sql in comprobaciones.items()}
+        problemas["claves foraneas rotas"] = len(c.execute("PRAGMA foreign_key_check").fetchall())
+    problemas["claves que admiten NULL"] = len(claves_que_admiten_nulo())
+    return {nombre: n for nombre, n in problemas.items() if n}
 
 
 # ---------- helpers de ids ----------
@@ -661,10 +1020,16 @@ _SQL_DOC = """
     FROM documentos d
     JOIN documento_versiones v ON v.documento_id = d.id
     JOIN carreras ca ON d.carrera_id = ca.id
-    LEFT JOIN cursos cu ON d.curso_id = cu.id
+    LEFT JOIN documento_curso dc ON dc.documento_id = d.id
+    LEFT JOIN cursos cu ON dc.curso_id = cu.id
     WHERE v.numero = (SELECT MAX(numero) FROM documento_versiones
                       WHERE documento_id = d.id)
 """
+
+
+def _de_ambito(curso_id):
+    """Filtro de ambito para _SQL_DOC: la normativa general, o un curso."""
+    return (" AND dc.curso_id=?", [curso_id]) if curso_id else (" AND d.ambito='general'", [])
 
 
 def _doc_dict(f):
@@ -677,9 +1042,12 @@ def documento(carrera, curso, nombre):
     """El documento (con su version vigente) de un ambito, o None."""
     caid = id_carrera(carrera)
     cuid = id_curso(carrera, curso) if curso else None
+    if curso and not cuid:
+        return None
     with transaccion() as c:
-        f = c.execute(_SQL_DOC + " AND d.carrera_id=? AND IFNULL(d.curso_id,0)=? AND d.nombre=?",
-                      (caid, cuid or 0, nombre)).fetchone()
+        ambito, params = _de_ambito(cuid)
+        f = c.execute(_SQL_DOC + " AND d.carrera_id=? AND d.nombre=?" + ambito,
+                      [caid, nombre] + params).fetchone()
     return _doc_dict(f) if f else None
 
 
@@ -702,9 +1070,12 @@ def documentos_de(carrera, curso=None):
     if not caid:
         return []
     cuid = id_curso(carrera, curso) if curso else None
+    if curso and not cuid:
+        return []
     with transaccion() as c:
-        filas = c.execute(_SQL_DOC + " AND d.carrera_id=? AND IFNULL(d.curso_id,0)=? ORDER BY d.nombre",
-                          (caid, cuid or 0)).fetchall()
+        ambito, params = _de_ambito(cuid)
+        filas = c.execute(_SQL_DOC + " AND d.carrera_id=?" + ambito + " ORDER BY d.nombre",
+                          [caid] + params).fetchall()
     return [_doc_dict(f) for f in filas]
 
 
@@ -718,7 +1089,10 @@ def registrar_version(carrera, curso, nombre, ruta, fragmentos, usuario=None,
                       restaurada_de=None):
     """
     Registra una nueva version de un documento. Si el documento no existe,
-    lo crea (version 1). Devuelve (id del documento, numero de version).
+    lo crea (version 1) junto con su vinculo al curso, en la misma
+    transaccion. Devuelve (id del documento, numero de version).
+    `usuario` es quien la sube; sin usuario queda a nombre del actor 'sistema'
+    (carga automatica de la carpeta de documentos).
     """
     caid = id_carrera(carrera)
     if not caid:
@@ -726,19 +1100,23 @@ def registrar_version(carrera, curso, nombre, ruta, fragmentos, usuario=None,
     cuid = id_curso(carrera, curso) if curso else None
     if curso and not cuid:
         raise ValueError("Curso no encontrado.")
-    uid = id_usuario(usuario) if usuario else None
     with transaccion() as c:
-        doc_id = _id(c, "SELECT id FROM documentos WHERE carrera_id=? AND IFNULL(curso_id,0)=? AND nombre=?",
-                     (caid, cuid or 0, nombre))
+        ambito, params = _de_ambito(cuid)
+        doc_id = _id(c, """SELECT d.id FROM documentos d
+                           LEFT JOIN documento_curso dc ON dc.documento_id = d.id
+                           WHERE d.carrera_id=? AND d.nombre=?""" + ambito, [caid, nombre] + params)
         if not doc_id:
-            doc_id = c.execute("INSERT INTO documentos (carrera_id, curso_id, nombre) VALUES (?,?,?)",
-                               (caid, cuid, nombre)).lastrowid
+            doc_id = c.execute("INSERT INTO documentos (carrera_id, nombre, ambito) VALUES (?,?,?)",
+                               (caid, nombre, "curso" if cuid else "general")).lastrowid
+            if cuid:
+                c.execute("INSERT INTO documento_curso (documento_id, curso_id) VALUES (?,?)",
+                          (doc_id, cuid))
         numero = 1 + (_id(c, "SELECT MAX(numero) FROM documento_versiones WHERE documento_id=?",
                           (doc_id,)) or 0)
         c.execute("""INSERT INTO documento_versiones
-                     (documento_id, numero, ruta, fragmentos, subido_por, restaurada_de)
+                     (documento_id, numero, ruta, fragmentos, actor_id, restaurada_de)
                      VALUES (?,?,?,?,?,?)""",
-                  (doc_id, numero, ruta, fragmentos, uid, restaurada_de))
+                  (doc_id, numero, ruta, fragmentos, _actor(c, usuario), restaurada_de))
     return doc_id, numero
 
 
@@ -754,7 +1132,8 @@ def version_de(doc_id, numero):
             FROM documento_versiones v
             JOIN documentos d   ON v.documento_id = d.id
             JOIN carreras ca    ON d.carrera_id = ca.id
-            LEFT JOIN cursos cu ON d.curso_id = cu.id
+            LEFT JOIN documento_curso dc ON dc.documento_id = d.id
+            LEFT JOIN cursos cu ON dc.curso_id = cu.id
             WHERE d.id=? AND v.numero=?""", (doc_id, numero)).fetchone()
     if not f:
         return None
@@ -794,12 +1173,12 @@ def mover_version(ruta_vieja, ruta_nueva):
 def versiones_de(doc_id):
     """Historial de versiones de un documento (la mas nueva primero)."""
     with transaccion() as c:
-        filas = c.execute("""
-            SELECT v.numero, v.ruta, v.fragmentos, v.subido_en, u.usuario, v.restaurada_de
-            FROM documento_versiones v LEFT JOIN usuarios u ON v.subido_por = u.id
+        filas = c.execute(f"""
+            SELECT v.numero, v.ruta, v.fragmentos, v.subido_en, {_NOMBRE_ACTOR}, v.restaurada_de
+            FROM documento_versiones v {_JOIN_ACTOR.format(columna="v.actor_id")}
             WHERE v.documento_id=? ORDER BY v.numero DESC""", (doc_id,)).fetchall()
     return [{"numero": f[0], "ruta": f[1], "fragmentos": f[2], "subido_en": f[3],
-             "subido_por": f[4] or "—", "restaurada_de": f[5]} for f in filas]
+             "subido_por": f[4], "restaurada_de": f[5]} for f in filas]
 
 
 def cambiar_estado_documento(doc_id, activo):
@@ -832,19 +1211,21 @@ def borrar_documento(doc_id):
 
 # ---------- bitacora (logs) ----------
 def log(accion, detalle="", usuario=None):
-    """Anota en la bitacora quien hizo que. usuario=None -> accion anonima/sistema."""
-    uid = id_usuario(usuario) if usuario else None
+    """
+    Anota en la bitacora quien hizo que. Sin `usuario`, la accion queda a
+    nombre del actor 'anonimo': alguien sin sesion (p. ej. un ingreso fallido).
+    """
     with transaccion() as c:
-        c.execute("INSERT INTO logs (usuario_id, accion, detalle) VALUES (?,?,?)",
-                  (uid, accion, detalle))
+        c.execute("INSERT INTO logs (actor_id, accion, detalle) VALUES (?,?,?)",
+                  (_actor(c, usuario, si_no_hay="anonimo"), accion, detalle))
 
 
 def logs(limite=200):
     """Ultimas entradas de la bitacora."""
     with transaccion() as c:
-        filas = c.execute("""
-            SELECT l.creado_en, IFNULL(u.usuario, '—'), l.accion, IFNULL(l.detalle, '')
-            FROM logs l LEFT JOIN usuarios u ON l.usuario_id = u.id
+        filas = c.execute(f"""
+            SELECT l.creado_en, {_NOMBRE_ACTOR}, l.accion, IFNULL(l.detalle, '')
+            FROM logs l {_JOIN_ACTOR.format(columna="l.actor_id")}
             ORDER BY l.id DESC LIMIT ?""", (limite,)).fetchall()
     return [{"fecha": f[0], "usuario": f[1], "accion": f[2], "detalle": f[3]} for f in filas]
 

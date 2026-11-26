@@ -6,7 +6,7 @@ Problema: en un chat, muchas preguntas dependen de lo anterior ("¿y cuantas
 son del Practicum 2?", "¿quien me lo evalua?"). Buscadas solas en los
 documentos no tienen tema y la recuperacion falla.
 
-Hay dos estrategias (el administrador elige con el parametro memoria_modo):
+Hay dos estrategias (la coordinacion elige con el parametro memoria_modo):
 
 1) "concatenacion" (la original, sin costo extra)
    Si la pregunta parece un seguimiento (regla simple en rag._es_seguimiento),

@@ -4,15 +4,15 @@ HISTORIAL DE CHAT (persistencia de conversaciones por usuario).
 
 Modelo (definido en nucleo/bd.py):
   conversaciones(id, usuario_id -> usuarios, titulo, iniciada_en)
-  mensajes(id, conversacion_id -> conversaciones, rol, texto, citas, creado_en)
+  mensajes(id, conversacion_id -> conversaciones, rol, texto, creado_en)
+  citas_mensaje(id, mensaje_id -> mensajes, documento_version_id ->
+                documento_versiones, pagina, seccion)
 
 Las fechas las pone la propia BD (columnas DATETIME con valor por defecto).
 
 El historial esta ligado al usuario: cada quien ve y gestiona solo sus
 propias conversaciones.
 """
-import json
-
 from nucleo import bd
 
 
@@ -35,13 +35,12 @@ def agregar_mensaje(conversacion_id, rol, texto, citas=None):
     documento_id, version} o None.
 
     Cada cita se guarda en citas_mensaje enlazada a la VERSION EXACTA del
-    documento (clave foranea). El JSON de mensajes.citas se sigue escribiendo
-    como copia de compatibilidad con la v5.
+    documento (clave foranea). No se guarda ninguna otra copia de las citas.
     """
     with bd.transaccion() as c:
         mid = c.execute(
-            "INSERT INTO mensajes (conversacion_id, rol, texto, citas) VALUES (?,?,?,?)",
-            (conversacion_id, rol, texto, json.dumps(citas) if citas else None),
+            "INSERT INTO mensajes (conversacion_id, rol, texto) VALUES (?,?,?)",
+            (conversacion_id, rol, texto),
         ).lastrowid
         for ci in citas or []:
             fila = c.execute(
@@ -86,18 +85,14 @@ def conversaciones_de(usuario):
             for f in filas]
 
 
-_CAMPOS_CITA = ("fuente", "pagina", "seccion", "documento_id", "version")
-
-
 def mensajes_de(conversacion_id):
     """
     Lista los mensajes de una conversacion, en orden cronologico.
     Las citas salen de citas_mensaje (la version exacta, por clave foranea).
-    Solo si un mensaje antiguo no tiene filas ahi se usa su JSON de la v5.
     """
     with bd.transaccion() as c:
         filas = c.execute("""
-            SELECT id, rol, texto, citas, creado_en
+            SELECT id, rol, texto, creado_en
             FROM mensajes
             WHERE conversacion_id = ?
             ORDER BY id ASC
@@ -115,13 +110,12 @@ def mensajes_de(conversacion_id):
                 "fuente": fuente, "pagina": pagina, "seccion": seccion,
                 "documento_id": doc_id, "version": version})
     salida = []
-    for mid, rol, texto, citas, ts in filas:
-        legado = [{k: ci.get(k) for k in _CAMPOS_CITA} for ci in (json.loads(citas) if citas else [])]
+    for mid, rol, texto, ts in filas:
         salida.append({
             "id": mid,
             "rol": rol,
             "texto": texto,
-            "citas": normalizadas.get(mid) or legado,
+            "citas": normalizadas.get(mid, []),
             "ts": ts,
         })
     return salida

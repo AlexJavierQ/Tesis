@@ -12,7 +12,8 @@ indice vectorial se sustituye): aqui se prueba la API, los permisos y la base
 de datos. La recuperacion real se prueba en verificar.py y pruebas.integridad.
 
 Requisitos que cubre: RF-01, RF-02, RF-06, RF-12, RF-13, RF-15, RF-17, RF-19,
-RF-21, RF-22; RNF-03, RNF-04 y RNF-09.
+RF-21, RF-22; RNF-03, RNF-04 y RNF-09. Ademas comprueba la regla del esquema
+v7: ninguna clave primaria ni foranea admite NULL.
 """
 import json
 import os
@@ -32,7 +33,7 @@ import fitz  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from interfaces.api import app  # noqa: E402
-from nucleo import auth, bd, categorias, ingest, metricas  # noqa: E402
+from nucleo import auth, bd, categorias, ingest, metricas, parametros  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLAVE = "clave-de-prueba-2026"
@@ -93,7 +94,6 @@ def setUpModule():
         ("est_a", "estudiante", [A]), ("est_a2", "estudiante", [A]), ("est_b", "estudiante", [B]),
         ("doc_a1", "docente", [A]), ("doc_a2", "docente", [A]), ("doc_b", "docente", [B]),
         ("coord_a", "coordinacion", [A]), ("coord_b", "coordinacion", [B]),
-        ("admin_t", "administrador", []),
     ]
     for usuario, rol, carreras in usuarios:
         auth.crear_usuario(usuario, f"Prueba {usuario}", f"{usuario}@prueba.local", CLAVE, rol, carreras)
@@ -152,7 +152,7 @@ class PruebasAutorizacion(unittest.TestCase):
         mock.assert_not_called()
 
     def test_solo_el_estudiante_pregunta(self):
-        for usuario in ("doc_a1", "coord_a", "admin_t"):
+        for usuario in ("doc_a1", "coord_a"):
             with self.subTest(usuario=usuario):
                 r, mock = preguntar(sesion(usuario), "¿Cuántas horas?")
                 self.assertEqual(r.status_code, 403)
@@ -196,7 +196,12 @@ class PruebasAutorizacion(unittest.TestCase):
         self.assertTrue(bd.documento_por_id(ajeno)["activo"])
         self.assertEqual(cl.put(f"/carreras/{A}/cursos/{P1}/docentes", headers=do,
                                 json={"usuarios": ["doc_a1", "doc_a2"]}).status_code, 403)
-        self.assertEqual(cl.get("/usuarios", headers=do).status_code, 403)
+        # la administracion del sistema es de la coordinacion
+        for ruta in ("/usuarios", "/facultades", "/parametros", "/logs"):
+            with self.subTest(ruta=ruta):
+                self.assertEqual(cl.get(ruta, headers=do).status_code, 403)
+        self.assertEqual(cl.post("/carreras", headers=do, data={"nombre": "intrusa"}).status_code, 403)
+        self.assertEqual(cl.put("/parametros/top_k", headers=do, json={"valor": "3"}).status_code, 403)
         # sus propios cursos si: metricas y pagina del documento de su curso
         self.assertEqual(cl.get("/metricas", params={"carrera": A, "curso": P1}, headers=do).status_code, 200)
         self.assertEqual(cl.get("/metricas", params={"carrera": A, "curso": P2}, headers=do).status_code, 403)
@@ -230,45 +235,71 @@ class PruebasAutorizacion(unittest.TestCase):
                     ("get", f"/carreras/{B}/cursos/{PE}/docentes", {}),
                     ("put", f"/carreras/{B}/cursos/{PE}/docentes", {"json": {"usuarios": []}}),
                     ("delete", f"/documentos/{DOC['general_b']}", {}),
-                    ("get", f"/documentos/{DOC['general_b']}/versiones/1/paginas/1", {}),
-                    ("get", "/facultades", {}), ("get", "/parametros", {}), ("get", "/logs", {})]
+                    ("get", f"/documentos/{DOC['general_b']}/versiones/1/paginas/1", {})]
         for metodo, ruta, kw in intentos:
             with self.subTest(ruta=ruta, metodo=metodo):
                 self.assertEqual(getattr(cl, metodo)(ruta, headers=co, **kw).status_code, 403)
-        self.assertEqual(cl.get("/carreras", headers=co).json(), [A])
-        visibles = {u["usuario"] for u in cl.get("/usuarios", headers=co).json()}
-        self.assertIn("est_a", visibles)
-        self.assertFalse(visibles & {"est_b", "doc_b", "coord_b", "admin_t"})
-        nuevo = {"usuario": "x1", "nombre": "X", "correo": "x1@prueba.local", "password": CLAVE}
-        self.assertEqual(cl.post("/usuarios", headers=co, json={**nuevo, "rol": "estudiante", "carreras": [B]}).status_code, 403)
-        self.assertEqual(cl.post("/usuarios", headers=co, json={**nuevo, "rol": "coordinacion", "carreras": [A]}).status_code, 403)
-        self.assertEqual(cl.delete("/usuarios/est_b", headers=co).status_code, 403)
+        self.assertEqual(cl.get("/me", headers=co).json()["carreras"], [A])
         # no puede asignar a un curso suyo a un docente de otra carrera
         self.assertEqual(cl.put(f"/carreras/{A}/cursos/{P1}/docentes", headers=co,
                                 json={"usuarios": ["doc_b"]}).status_code, 400)
         self.assertEqual(bd.docentes_de_curso(A, P1), ["doc_a1"])
 
-    def test_coordinacion_no_altera_lo_de_otra_carrera_en_un_usuario_compartido(self):
-        auth.crear_usuario("est_ab", "Compartido", "est_ab@prueba.local", CLAVE, "estudiante", [A, B])
+    def test_la_coordinacion_administra_el_sistema(self):
+        """RF-11, RF-12 y RF-13: usuarios, carreras y configuracion son de la coordinacion."""
         co = sesion("coord_a")
-        self.assertEqual(cl.delete("/usuarios/est_ab", headers=co).status_code, 403)
-        self.assertEqual(cl.put("/usuarios/est_ab", headers=co, json={"nuevo_password": "otra-clave-1"}).status_code, 403)
-        self.assertEqual(cl.put("/usuarios/est_ab", headers=co, json={"activo": False}).status_code, 403)
-        # si puede retirarlo de SU carrera; la pertenencia a la otra se conserva
-        self.assertEqual(cl.put("/usuarios/est_ab", headers=co, json={"carreras": []}).status_code, 200)
-        self.assertEqual(auth.datos_de("est_ab")["carreras"], [B])
-        self.assertIsNotNone(auth.login("est_ab", CLAVE))
-
-    def test_administrador_no_ve_documentos_ni_metricas(self):
-        ad = sesion("admin_t")
-        for ruta in (f"/documentos?carrera={A}", f"/metricas?carrera={A}",
-                     f"/documentos/{DOC['general_a']}/versiones/1/paginas/1"):
+        for ruta in ("/facultades", "/parametros", "/logs"):
             with self.subTest(ruta=ruta):
-                self.assertEqual(cl.get(ruta, headers=ad).status_code, 403)
-        todas = cl.get("/carreras", headers=ad).json()
-        self.assertEqual(todas, bd.carreras())
-        self.assertTrue({A, B} <= set(todas))
-        self.assertIn(PE, cl.get(f"/carreras/{B}/cursos", headers=ad).json())
+                self.assertEqual(cl.get(ruta, headers=co).status_code, 200)
+        self.assertEqual(cl.get("/carreras", headers=co).json(), bd.carreras())
+        # ve y gestiona todas las cuentas, de cualquier rol y carrera
+        visibles = {u["usuario"] for u in cl.get("/usuarios", headers=co).json()}
+        self.assertTrue({"est_a", "est_b", "doc_b", "coord_b"} <= visibles)
+        nuevo = {"nombre": "X", "password": CLAVE}
+        for usuario, rol, carrera in (("adm_est", "estudiante", B), ("adm_coord", "coordinacion", A)):
+            with self.subTest(usuario=usuario):
+                r = cl.post("/usuarios", headers=co, json={**nuevo, "usuario": usuario, "rol": rol,
+                                                           "correo": f"{usuario}@prueba.local", "carreras": [carrera]})
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(cl.get("/me", headers=sesion(usuario)).json()["rol"], rol)
+        self.assertEqual(cl.put("/usuarios/adm_est", headers=co, json={"carreras": [A, B]}).status_code, 200)
+        self.assertEqual(auth.datos_de("adm_est")["carreras"], [A, B])
+        # toda cuenta necesita al menos una carrera
+        sin = cl.post("/usuarios", headers=co, json={**nuevo, "usuario": "adm_sin", "rol": "coordinacion",
+                                                     "correo": "adm_sin@prueba.local", "carreras": []})
+        self.assertEqual(sin.status_code, 400)
+        for usuario in ("adm_est", "adm_coord"):
+            self.assertEqual(cl.delete(f"/usuarios/{usuario}", headers=co).status_code, 200)
+        # nadie se quita a si mismo: siempre queda una coordinacion activa
+        self.assertEqual(cl.put("/usuarios/coord_a", headers=co, json={"rol": "docente"}).status_code, 400)
+        self.assertEqual(cl.put("/usuarios/coord_a", headers=co, json={"activo": False}).status_code, 400)
+        self.assertEqual(cl.delete("/usuarios/coord_a", headers=co).status_code, 400)
+        # un ajuste valido se guarda; uno fuera de rango se rechaza
+        anterior = str(parametros.obtener("top_k"))
+        self.assertEqual(cl.put("/parametros/top_k", headers=co, json={"valor": "5"}).status_code, 200)
+        self.assertEqual(parametros.obtener("top_k"), 5)
+        self.assertEqual(cl.put("/parametros/top_k", headers=co, json={"valor": "9999"}).status_code, 400)
+        self.assertEqual(cl.put("/parametros/top_k", headers=co, json={"valor": anterior}).status_code, 200)
+
+    def test_quien_crea_una_carrera_queda_a_cargo_de_ella(self):
+        co = sesion("coord_b")
+        self.assertEqual(cl.post("/carreras", headers=co, data={"nombre": "carrera_nueva_t"}).status_code, 200)
+        self.assertIn("carrera_nueva_t", cl.get("/me", headers=co).json()["carreras"])
+        self.assertEqual(cl.post("/carreras/carrera_nueva_t/cursos", headers=co, data={"nombre": "Curso N"}).status_code, 200)
+        # otra coordinacion no entra a esa carrera mientras no se la asignen
+        self.assertEqual(cl.get("/carreras/carrera_nueva_t/cursos", headers=sesion("coord_a")).status_code, 403)
+        self.assertEqual(cl.post("/carreras", headers=co, data={"nombre": "carrera_nueva_t"}).status_code, 409)
+
+    def test_el_rol_administrador_ya_no_existe(self):
+        self.assertEqual(bd.ROLES, ("estudiante", "docente", "coordinacion"))
+        self.assertIsNone(bd.id_rol("administrador"))
+        with self.assertRaises(ValueError):
+            auth.crear_usuario("adm_x", "X", "adm_x@prueba.local", CLAVE, "administrador", [A])
+        r = cl.post("/usuarios", headers=sesion("coord_a"), json={
+            "usuario": "adm_x", "nombre": "X", "correo": "adm_x@prueba.local", "password": CLAVE,
+            "rol": "administrador", "carreras": [A]})
+        self.assertEqual(r.status_code, 422)
+        self.assertIsNone(bd.id_usuario("adm_x"))
 
     def test_retirar_la_asignacion_revoca_el_acceso(self):
         bd.crear_curso(A, "Temporal")
@@ -285,7 +316,7 @@ class PruebasAutorizacion(unittest.TestCase):
         auth.crear_usuario("est_baja", "Baja", "est_baja@prueba.local", CLAVE, "estudiante", [A])
         es = sesion("est_baja")
         self.assertEqual(cl.get("/me", headers=es).status_code, 200)
-        self.assertEqual(cl.put("/usuarios/est_baja", headers=sesion("admin_t"), json={"activo": False}).status_code, 200)
+        self.assertEqual(cl.put("/usuarios/est_baja", headers=sesion("coord_a"), json={"activo": False}).status_code, 200)
         self.assertEqual(cl.get("/me", headers=es).status_code, 401)
         self.assertEqual(cl.post("/login", json={"usuario": "est_baja", "password": CLAVE}).status_code, 401)
 
@@ -321,7 +352,7 @@ class PruebasCitas(unittest.TestCase):
         self.assertEqual(ok.headers["content-type"], "image/png")
         self.assertTrue(ok.content.startswith(b"\x89PNG"))
         self.assertEqual(cl.get(ruta, headers=sesion("coord_a")).status_code, 200)
-        for usuario in ("est_b", "coord_b", "doc_a1", "admin_t"):
+        for usuario in ("est_b", "coord_b", "doc_a1"):
             with self.subTest(usuario=usuario):
                 self.assertEqual(cl.get(ruta, headers=sesion(usuario)).status_code, 403)
         self.assertEqual(cl.get(f"/documentos/{doc}/versiones/9/paginas/1", headers=es).status_code, 404)
@@ -438,13 +469,13 @@ class PruebasAnalitica(unittest.TestCase):
         with bd.transaccion() as c:
             columnas = [f[1] for f in c.execute("PRAGMA table_info(consulta_eventos)")]
             filas = c.execute("SELECT * FROM consulta_eventos").fetchall()
-            legado = c.execute("SELECT COUNT(*) FROM consultas").fetchone()[0]
+            tablas = {f[0] for f in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             literal = c.execute("SELECT COUNT(*) FROM mensajes WHERE texto LIKE '%1104567890%'").fetchone()[0]
-        self.assertEqual(columnas, ["id", "carrera_id", "curso_id", "modo", "categoria",
+        self.assertEqual(columnas, ["id", "carrera_id", "modo", "categoria",
                                     "con_respaldo", "origen", "dia"])
         self.assertNotIn("1104567890", json.dumps(filas))
-        self.assertTrue(all(len(str(f[7])) == 10 for f in filas), "solo el dia, sin hora")
-        self.assertEqual(legado, 0, "la tabla consultas (legado) ya no se escribe")
+        self.assertTrue(all(len(str(f[6])) == 10 for f in filas), "solo el dia, sin hora")
+        self.assertNotIn("consultas", tablas, "la tabla consultas (legado v5) ya no existe")
         self.assertEqual(literal, 1, "el texto solo vive en el historial del propio estudiante")
 
     def test_cada_rol_ve_solo_su_ambito(self):
@@ -453,7 +484,7 @@ class PruebasAnalitica(unittest.TestCase):
         self.assertEqual(self.panel("an_doc_x", curso="Curso Y").status_code, 403)
         self.assertEqual(self.panel("an_doc_y", curso="Curso Y").json()["total"], 1)
         self.assertEqual(self.panel("an_coord", curso="Curso X").json()["total"], 2)
-        for usuario in ("coord_a", "coord_b", "doc_a1", "an_est", "admin_t"):
+        for usuario in ("coord_a", "coord_b", "doc_a1", "an_est"):
             with self.subTest(usuario=usuario):
                 self.assertEqual(self.panel(usuario).status_code, 403)
         # la otra carrera no ve estas consultas en su propio panel
@@ -501,13 +532,120 @@ class PruebasIntegridad(unittest.TestCase):
             with bd.transaccion() as c:
                 c.execute(sql, params)
 
+    def _evento(self, modo, origen="sintetico"):
+        with bd.transaccion() as c:
+            return c.execute("""INSERT INTO consulta_eventos (carrera_id, modo, categoria, con_respaldo, origen)
+                                VALUES (?,?,'horas',1,?)""", (bd.id_carrera(A), modo, origen)).lastrowid
+
     def test_documento_y_evento_de_un_curso_de_otra_carrera(self):
-        a, curso_b = bd.id_carrera(A), bd.id_curso(B, PE)
-        self._rechaza("INSERT INTO documentos (carrera_id, curso_id, nombre) VALUES (?,?,?)",
-                      (a, curso_b, "cruzado.pdf"))
-        self._rechaza("UPDATE documentos SET curso_id=? WHERE id=?", (curso_b, DOC["curso_p1"]))
-        self._rechaza("""INSERT INTO consulta_eventos (carrera_id, curso_id, modo, categoria, con_respaldo)
-                         VALUES (?,?,'curso','horas',1)""", (a, curso_b))
+        curso_a, curso_b = bd.id_curso(A, P2), bd.id_curso(B, PE)
+        with bd.transaccion() as c:      # un documento de curso de la carrera A, aun sin vinculo
+            doc = c.execute("INSERT INTO documentos (carrera_id, nombre, ambito) VALUES (?,?,'curso')",
+                            (bd.id_carrera(A), "cruzado.pdf")).lastrowid
+        self._rechaza("INSERT INTO documento_curso (documento_id, curso_id) VALUES (?,?)", (doc, curso_b))
+        evento = self._evento("curso")
+        self._rechaza("INSERT INTO evento_curso (evento_id, curso_id) VALUES (?,?)", (evento, curso_b))
+        with bd.transaccion() as c:      # con un curso de su carrera si se aceptan
+            c.execute("INSERT INTO documento_curso (documento_id, curso_id) VALUES (?,?)", (doc, curso_a))
+            c.execute("INSERT INTO evento_curso (evento_id, curso_id) VALUES (?,?)", (evento, curso_a))
+            c.execute("DELETE FROM consulta_eventos WHERE id=?", (evento,))
+            c.execute("DELETE FROM documentos WHERE id=?", (doc,))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM documento_curso WHERE documento_id=?",
+                                       (doc,)).fetchone()[0], 0, "el vinculo cae con su documento")
+
+    def test_el_vinculo_respeta_el_ambito_el_modo_y_el_tipo(self):
+        curso = bd.id_curso(A, P1)
+        # un documento general no se vincula a un curso
+        self._rechaza("INSERT INTO documento_curso (documento_id, curso_id) VALUES (?,?)",
+                      (DOC["general_a"], curso))
+        # una consulta de modo general tampoco
+        evento = self._evento("general")
+        self._rechaza("INSERT INTO evento_curso (evento_id, curso_id) VALUES (?,?)", (evento, curso))
+        # solo un actor de tipo 'usuario' se vincula con una cuenta
+        with bd.transaccion() as c:
+            sistema = c.execute("SELECT id FROM actores WHERE tipo='sistema'").fetchone()[0]
+            c.execute("DELETE FROM consulta_eventos WHERE id=?", (evento,))
+        self._rechaza("INSERT INTO actor_usuario (actor_id, usuario_id) VALUES (?,?)",
+                      (sistema, bd.id_usuario("est_a")))
+        # de cada actor fijo solo hay uno
+        self._rechaza("INSERT INTO actores (tipo) VALUES ('sistema')", ())
+        self._rechaza("INSERT INTO actores (tipo) VALUES ('otro')", ())
+
+    def test_los_vinculos_y_los_discriminadores_no_se_alteran(self):
+        doc, otro_curso = DOC["curso_p1"], bd.id_curso(A, P2)
+        for sql, params in (
+                ("UPDATE documento_curso SET curso_id=? WHERE documento_id=?", (otro_curso, doc)),
+                ("DELETE FROM documento_curso WHERE documento_id=?", (doc,)),
+                ("UPDATE documentos SET ambito='general' WHERE id=?", (doc,)),
+                ("UPDATE documentos SET carrera_id=? WHERE id=?", (bd.id_carrera(B), doc)),
+                ("UPDATE documentos SET nombre='otro.pdf' WHERE id=?", (doc,)),
+                ("UPDATE actores SET tipo='sistema' WHERE tipo='usuario'", ()),
+                ("DELETE FROM actor_usuario WHERE usuario_id=?", (bd.id_usuario("est_a"),)),
+                ("UPDATE actor_usuario SET usuario_id=? WHERE usuario_id=?",
+                 (bd.id_usuario("est_a"), bd.id_usuario("est_a2"))),
+                # RESTRICT: no se elimina un curso que tiene documentos
+                ("DELETE FROM cursos WHERE id=?", (bd.id_curso(A, P1),))):
+            with self.subTest(sql=sql):
+                self._rechaza(sql, params)
+        evento = metricas.registrar("¿Cuántas horas?", True, A, P1, "curso", origen="sintetico")
+        for sql in ("UPDATE consulta_eventos SET modo='general' WHERE id=?",
+                    "DELETE FROM evento_curso WHERE evento_id=?",
+                    "UPDATE evento_curso SET curso_id=curso_id WHERE evento_id=?"):
+            with self.subTest(sql=sql):
+                self._rechaza(sql, (evento,))
+        with bd.transaccion() as c:      # cambiar activo o vigencia sigue permitido
+            c.execute("UPDATE documentos SET vigencia=vigencia, activo=activo WHERE id=?", (doc,))
+            c.execute("DELETE FROM consulta_eventos WHERE id=?", (evento,))
+        self.assertEqual(bd.documento(A, P1, "guia_p1.pdf")["curso"], P1)
+
+    def test_ninguna_clave_admite_nulos(self):
+        """La regla del esquema v7, comprobada sobre la definicion real de cada tabla."""
+        self.assertEqual(bd.claves_que_admiten_nulo(), [])
+        with bd.transaccion() as c:
+            tablas = [f[0] for f in c.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            foraneas = sum(len(c.execute(f"PRAGMA foreign_key_list({t})").fetchall()) for t in tablas)
+        self.assertEqual((len(tablas), foraneas), (20, 24))
+        for sql in ("INSERT INTO sesiones (token, usuario_id, expira_en) VALUES (NULL, 1, datetime('now'))",
+                    "INSERT INTO documento_versiones (documento_id, numero, ruta, actor_id) VALUES (1, 9, 'x.pdf', NULL)",
+                    "INSERT INTO logs (actor_id, accion) VALUES (NULL, 'x')",
+                    "INSERT INTO documento_curso (documento_id, curso_id) VALUES (1, NULL)"):
+            with self.subTest(sql=sql):
+                self._rechaza(sql, ())
+
+    def test_la_auditoria_distingue_persona_sistema_y_sin_sesion(self):
+        auth.crear_usuario("doc_temporal", "Temporal", "doc_temporal@prueba.local", CLAVE, "docente", [A])
+        bd.crear_curso(A, "Curso temporal")
+        bd.asignar_docentes(A, "Curso temporal", ["doc_temporal"])
+        ingest.guardar_documento(A, "Curso temporal", "guia_temporal.pdf",
+                                 pdf("Guia temporal", "Contenido de la guia temporal del curso."),
+                                 usuario="doc_temporal")
+        d = bd.documento(A, "Curso temporal", "guia_temporal.pdf")
+        self.assertEqual(bd.versiones_de(d["id"])[0]["subido_por"], "doc_temporal")
+        self.assertEqual(bd.versiones_de(DOC["general_a"])[-1]["subido_por"], "sistema")
+        bd.log("login_fallido", "alguien")
+        bd.log("accion_de_prueba", "", "doc_temporal")
+        self.assertEqual([x["usuario"] for x in bd.logs(2)], ["doc_temporal", "sin sesión"])
+
+        auth.borrar_usuario("doc_temporal")        # la cuenta se va; su rastro queda
+        self.assertEqual(bd.versiones_de(d["id"])[0]["subido_por"], "usuario eliminado")
+        self.assertEqual(bd.logs(1)[0]["usuario"], "usuario eliminado")
+        self.assertEqual(bd.revisar_integridad(), {})
+        ingest.borrar_documento(d["id"])
+        with bd.transaccion() as c:                # sin documentos, el curso ya se puede eliminar
+            c.execute("DELETE FROM cursos WHERE id=?", (bd.id_curso(A, "Curso temporal"),))
+
+    def test_las_reglas_que_la_base_no_exige_sola_se_cumplen(self):
+        self.assertEqual(bd.revisar_integridad(), {})
+        with bd.transaccion() as c:      # un documento de curso sin su vinculo se detecta
+            doc = c.execute("INSERT INTO documentos (carrera_id, nombre, ambito) VALUES (?,?,'curso')",
+                            (bd.id_carrera(A), "suelto.pdf")).lastrowid
+        self.assertEqual(bd.revisar_integridad(), {"documentos de curso sin su curso": 1,
+                                                   "documentos sin ninguna version": 1})
+        self.assertNotIn("suelto.pdf", [x["nombre"] for x in bd.documentos_de(A)])
+        with bd.transaccion() as c:
+            c.execute("DELETE FROM documentos WHERE id=?", (doc,))
+        self.assertEqual(bd.revisar_integridad(), {})
 
     def test_solo_docentes_de_la_carrera_se_asignan_a_un_curso(self):
         curso = bd.id_curso(A, P1)
@@ -531,10 +669,22 @@ class PruebasIntegridad(unittest.TestCase):
         self.assertEqual(bd.cursos_de_docente("doc_movil"), [])
 
     def test_unicidad_y_claves_foraneas(self):
-        self._rechaza("INSERT INTO documentos (carrera_id, curso_id, nombre) VALUES (?,NULL,?)",
+        # dos documentos generales de una carrera no se llaman igual (indice unico parcial)
+        self._rechaza("INSERT INTO documentos (carrera_id, nombre, ambito) VALUES (?,?,'general')",
                       (bd.id_carrera(A), "reglamento.pdf"))
+        # ni dos documentos de un mismo curso (disparador del vinculo)
+        with bd.transaccion() as c:
+            repetido = c.execute("INSERT INTO documentos (carrera_id, nombre, ambito) VALUES (?,?,'curso')",
+                                 (bd.id_carrera(A), "guia_p1.pdf")).lastrowid
+        self._rechaza("INSERT INTO documento_curso (documento_id, curso_id) VALUES (?,?)",
+                      (repetido, bd.id_curso(A, P1)))
+        with bd.transaccion() as c:      # el mismo nombre en OTRO curso si es valido
+            c.execute("INSERT INTO documento_curso (documento_id, curso_id) VALUES (?,?)",
+                      (repetido, bd.id_curso(A, P2)))
+            c.execute("DELETE FROM documentos WHERE id=?", (repetido,))
         self._rechaza("INSERT INTO cursos (carrera_id, nombre) VALUES (?,?)", (bd.id_carrera(A), P1))
-        self._rechaza("INSERT INTO documento_versiones (documento_id, numero, ruta) VALUES (?,?,?)",
+        self._rechaza("""INSERT INTO documento_versiones (documento_id, numero, ruta, actor_id)
+                         VALUES (?,?,?, (SELECT id FROM actores WHERE tipo='sistema'))""",
                       (DOC["general_a"], 1, "otra/ruta.pdf"))
         self._rechaza("INSERT INTO cursos (carrera_id, nombre) VALUES (99999, 'huerfano')", ())
         self._rechaza("""INSERT INTO citas_mensaje (mensaje_id, documento_version_id, pagina)
@@ -543,91 +693,209 @@ class PruebasIntegridad(unittest.TestCase):
             self.assertEqual(c.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             self.assertEqual(c.execute("PRAGMA foreign_key_check").fetchall(), [])
             tablas = {f[0] for f in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertEqual(len(tablas - {"sqlite_sequence"}), 17)
+        self.assertEqual(len(tablas - {"sqlite_sequence"}), 20)
 
 
 # ============================== MIGRACION ==============================
-class PruebasMigracionV6(unittest.TestCase):
-    """Una base v5 con datos pasa a v6 sin perder ni alterar filas existentes."""
+class PruebasMigracionV7(unittest.TestCase):
+    """
+    Una base v5 o v6 con datos pasa a v7 sin perder informacion: los `id` se
+    conservan, lo opcional pasa a las tablas de vinculo, la autoria pasa a los
+    actores y lo que sale del esquema queda en el archivo de legado.
+    """
 
-    def test_migracion_v5_a_v6_aditiva_con_respaldo_y_repetible(self):
+    COMUN = """
+        INSERT INTO facultades (id, nombre) VALUES (1, '@FACULTAD@');
+        INSERT INTO carreras (id, facultad_id, nombre) VALUES (1, 1, 'computacion');
+        INSERT INTO cursos (id, carrera_id, nombre) VALUES (1, 1, 'Practicum 2');
+        INSERT INTO roles (id, nombre) VALUES (1,'estudiante'),(2,'docente'),(3,'coordinacion'),(4,'administrador');
+        INSERT INTO usuarios (id, usuario, nombre, correo, password, rol_id) VALUES
+            (1, 'sintetico', 'Sintetico', 'sintetico@prueba.local', 'x$y', 1),
+            (2, 'docente_s', 'Docente', 'docente_s@prueba.local', 'x$y', 2),
+            (3, 'admin_s', 'Admin', 'admin_s@prueba.local', 'x$y', 4);
+        INSERT INTO usuario_carrera VALUES (1, 1), (2, 1);
+        INSERT INTO curso_docente VALUES (1, 2);
+        INSERT INTO documentos (id, carrera_id, curso_id, nombre, vigencia) VALUES
+            (1, 1, NULL, 'reglamento.pdf', 'Vigente'), (2, 1, 1, 'guia.pdf', NULL);
+        INSERT INTO documento_versiones (id, documento_id, numero, ruta, fragmentos, subido_por) VALUES
+            (1, 1, 1, 'computacion/global/_versiones/reglamento_v1.pdf', 5, NULL),
+            (2, 1, 2, 'computacion/global/reglamento.pdf', 6, NULL),
+            (3, 2, 1, 'computacion/cursos/Practicum 2/guia.pdf', 4, 2);
+        INSERT INTO conversaciones (id, usuario_id, titulo) VALUES (1, 1, 'hilo');
+        INSERT INTO mensajes (id, conversacion_id, rol, texto, citas) VALUES
+            (1, 1, 'user', 'Mi cedula es 1100000000, cuantas horas necesito', NULL),
+            (2, 1, 'bot', 'respuesta', '[{"fuente": "reglamento.pdf", "pagina": 3, "seccion": "2 Horas",
+                "documento_id": 1, "version": 1, "ref": "computacion/global/reglamento.pdf"},
+               {"fuente": "borrado.pdf", "pagina": 1, "seccion": "", "documento_id": 77, "version": 1, "ref": "x"}]');
+        INSERT INTO consultas (carrera_id, curso_id, usuario_id, modo, pregunta, respondida, creado_en) VALUES
+            (1, NULL, 1, 'general', 'Mi cedula es 1100000000, cuantas horas necesito', 1, '2026-10-01 10:15:00'),
+            (1, 1, 1, 'ambos', 'cual es el plazo de entrega', 0, '2026-10-02 18:40:00');
+        INSERT INTO logs (id, usuario_id, accion, detalle) VALUES (1, 2, 'subir_documento', 'guia.pdf'),
+                                                                 (2, NULL, 'login_fallido', 'x');
+    """
+
+    def _base(self, version, extra=""):
         carpeta = tempfile.mkdtemp(prefix="practicum_migracion_")
         self.addCleanup(shutil.rmtree, carpeta, ignore_errors=True)
         ruta = os.path.join(carpeta, "sistema.db")
         c = sqlite3.connect(ruta)
-        with open(os.path.join(RAIZ, "pruebas", "esquema_v5.sql"), encoding="utf-8") as f:
+        with open(os.path.join(RAIZ, "pruebas", f"esquema_v{version}.sql"), encoding="utf-8") as f:
             c.executescript(f.read())
-        c.executescript("""
-            INSERT INTO facultades (id, nombre) VALUES (1, '@FACULTAD@');
-            INSERT INTO carreras (id, facultad_id, nombre) VALUES (1, 1, 'computacion');
-            INSERT INTO cursos (id, carrera_id, nombre) VALUES (1, 1, 'Practicum 2');
-            INSERT INTO roles (id, nombre) VALUES (1,'estudiante'),(2,'docente'),(3,'coordinacion'),(4,'administrador');
-            INSERT INTO usuarios (id, usuario, nombre, correo, password, rol_id)
-                VALUES (1, 'sintetico', 'Sintetico', 'sintetico@prueba.local', 'x$y', 1);
-            INSERT INTO usuario_carrera VALUES (1, 1);
-            INSERT INTO documentos (id, carrera_id, curso_id, nombre) VALUES (1, 1, NULL, 'reglamento.pdf');
-            INSERT INTO documento_versiones (id, documento_id, numero, ruta, fragmentos)
-                VALUES (1, 1, 1, 'computacion/global/_versiones/reglamento_v1.pdf', 5),
-                       (2, 1, 2, 'computacion/global/reglamento.pdf', 6);
-            INSERT INTO conversaciones (id, usuario_id, titulo) VALUES (1, 1, 'hilo');
-            INSERT INTO mensajes (id, conversacion_id, rol, texto, citas) VALUES
-                (1, 1, 'user', 'Mi cedula es 1100000000, cuantas horas necesito', NULL),
-                (2, 1, 'bot', 'respuesta', '[{"fuente": "reglamento.pdf", "pagina": 3, "seccion": "2 Horas",
-                    "documento_id": 1, "version": 1, "ref": "computacion/global/reglamento.pdf"},
-                   {"fuente": "borrado.pdf", "pagina": 1, "seccion": "", "documento_id": 77, "version": 1, "ref": "x"}]');
-            INSERT INTO consultas (carrera_id, curso_id, usuario_id, modo, pregunta, respondida, creado_en) VALUES
-                (1, NULL, 1, 'general', 'Mi cedula es 1100000000, cuantas horas necesito', 1, '2026-10-01 10:15:00'),
-                (1, 1, 1, 'ambos', 'cual es el plazo de entrega', 0, '2026-10-02 18:40:00');
-        """.replace("@FACULTAD@", bd.FACULTAD_POR_DEFECTO))
+        c.executescript((self.COMUN + extra).replace("@FACULTAD@", bd.FACULTAD_POR_DEFECTO))
+        c.execute(f"PRAGMA user_version = {version}")
         c.commit()
         antes = {t: c.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
                  for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         c.close()
+        return carpeta, ruta, antes
 
-        def migrar():
-            entorno = {**os.environ, "PRACTICUM_DATOS": carpeta, "PYTHONIOENCODING": "utf-8"}
-            return subprocess.run([sys.executable, "-c", "from nucleo import auth, parametros"],
-                                  cwd=RAIZ, env=entorno, capture_output=True, text=True, timeout=120)
+    @staticmethod
+    def _migrar(carpeta):
+        entorno = {**os.environ, "PRACTICUM_DATOS": carpeta, "PYTHONIOENCODING": "utf-8"}
+        orden = ("from nucleo import auth, parametros, bd; "
+                 "print('NULAS', bd.claves_que_admiten_nulo(), 'PROBLEMAS', bd.revisar_integridad())")
+        return subprocess.run([sys.executable, "-c", orden], cwd=RAIZ, env=entorno,
+                              capture_output=True, text=True, timeout=120)
 
-        r = migrar()
+    def _comprobar_comun(self, carpeta, ruta, antes, version):
+        r = self._migrar(carpeta)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Respaldo previo a la migracion", r.stdout)
+        self.assertIn("NULAS [] PROBLEMAS {}", r.stdout)
+        self.assertIn("Rol administrador integrado en coordinacion (1 cuenta", r.stdout)
+
         respaldos = os.listdir(os.path.join(carpeta, "respaldos"))
         self.assertEqual(len(respaldos), 1)
         copia = sqlite3.connect(os.path.join(carpeta, "respaldos", respaldos[0]))
-        self.assertEqual(copia.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.assertEqual(copia.execute("PRAGMA user_version").fetchone()[0], version)
         self.assertEqual(copia.execute("SELECT COUNT(*) FROM consultas").fetchone()[0], 2)
         copia.close()
 
         c = sqlite3.connect(ruta)
-        self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.addCleanup(c.close)
+        self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 7)
         self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(c.execute("PRAGMA foreign_key_check").fetchall(), [])
-        for tabla, filas in antes.items():
-            if tabla in ("parametros", "usuarios", "logs"):   # el arranque siembra parametros
-                continue
+        tablas = {f[0] for f in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertEqual(len(tablas - {"sqlite_sequence"}), 20)
+        self.assertNotIn("consultas", tablas)
+
+        # las tablas que no cambian de forma conservan exactamente sus filas
+        for tabla in ("facultades", "carreras", "cursos", "curso_docente", "conversaciones"):
             with self.subTest(tabla=tabla):
-                self.assertEqual(c.execute(f"SELECT * FROM {tabla} ORDER BY 1").fetchall(), filas)
-        self.assertEqual(c.execute("SELECT * FROM usuarios WHERE id=1").fetchall(), antes["usuarios"])
+                self.assertEqual(c.execute(f"SELECT * FROM {tabla} ORDER BY 1").fetchall(), antes[tabla])
+        # tres roles: quien era administrador pasa a coordinacion de las carreras existentes
+        # y conserva su cuenta (mismo id, misma contrasena); el resto de cuentas no cambia
+        self.assertEqual(c.execute("SELECT id, nombre FROM roles ORDER BY id").fetchall(),
+                         [(1, "estudiante"), (2, "docente"), (3, "coordinacion")])
+        self.assertEqual(c.execute("SELECT * FROM usuarios ORDER BY 1").fetchall(),
+                         [f if f[0] != 3 else f[:5] + (3,) + f[6:] for f in antes["usuarios"]])
+        self.assertEqual(c.execute("SELECT * FROM usuario_carrera ORDER BY 1, 2").fetchall(),
+                         sorted(antes["usuario_carrera"] + [(3, 1)]))
+        self.assertEqual(c.execute("SELECT id, conversacion_id, rol, texto, creado_en FROM mensajes ORDER BY 1").fetchall(),
+                         [f[:4] + f[5:] for f in antes["mensajes"]])
+        self.assertNotIn("citas", [f[1] for f in c.execute("PRAGMA table_info(mensajes)")])
+
+        # el curso opcional pasa a la tabla de vinculo; los id no cambian
+        self.assertEqual(c.execute("SELECT id, carrera_id, nombre, ambito, vigencia FROM documentos ORDER BY id").fetchall(),
+                         [(1, 1, "reglamento.pdf", "general", "Vigente"), (2, 1, "guia.pdf", "curso", None)])
+        self.assertEqual(c.execute("SELECT * FROM documento_curso").fetchall(), [(2, 1)])
+
+        # la autoria pasa a los actores: cuenta conocida -> su actor; sin autor -> 'historico'
+        actor = dict(c.execute("SELECT tipo, id FROM actores WHERE tipo <> 'usuario'").fetchall())
+        self.assertEqual(sorted(actor), ["anonimo", "historico", "sistema"])
+        de_usuario = dict(c.execute("SELECT usuario_id, actor_id FROM actor_usuario").fetchall())
+        self.assertEqual(sorted(de_usuario), [f[0] for f in antes["usuarios"]])
+        self.assertEqual(c.execute("SELECT id, documento_id, numero, ruta, fragmentos, actor_id FROM documento_versiones ORDER BY id").fetchall(),
+                         [(1, 1, 1, "computacion/global/_versiones/reglamento_v1.pdf", 5, actor["historico"]),
+                          (2, 1, 2, "computacion/global/reglamento.pdf", 6, actor["historico"]),
+                          (3, 2, 1, "computacion/cursos/Practicum 2/guia.pdf", 4, de_usuario[2])])
+        self.assertEqual(c.execute("SELECT id, actor_id, accion FROM logs WHERE id <= 2 ORDER BY id").fetchall(),
+                         [(1, de_usuario[2], "subir_documento"), (2, actor["historico"], "login_fallido")])
+
         # la cita apunta a la VERSION 1 (id 1), no a la vigente; la del documento borrado se omite
         self.assertEqual(c.execute("SELECT mensaje_id, documento_version_id, pagina, seccion FROM citas_mensaje").fetchall(),
                          [(2, 1, 3, "2 Horas")])
-        eventos = c.execute("""SELECT carrera_id, curso_id, modo, categoria, con_respaldo, origen, dia
-                               FROM consulta_eventos ORDER BY id""").fetchall()
-        self.assertEqual(eventos, [(1, None, "general", "horas", 1, "migracion", "2026-10-01"),
-                                   (1, 1, "ambos", "plazos", 0, "migracion", "2026-10-02")])
-        self.assertNotIn("1100000000", json.dumps(c.execute("SELECT * FROM consulta_eventos").fetchall()))
-        foto = [c.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in ("citas_mensaje", "consulta_eventos")]
-        c.close()
 
-        r = migrar()                               # segunda vez: ya es v6, no hace nada
+        # lo que sale del esquema queda archivado, no borrado
+        archivo = sqlite3.connect(os.path.join(carpeta, "archivo_v6.db"))
+        self.addCleanup(archivo.close)
+        self.assertEqual(archivo.execute("SELECT carrera, curso, usuario, modo, respondida FROM consultas_v5 ORDER BY id").fetchall(),
+                         [("computacion", None, "sintetico", "general", 1),
+                          ("computacion", "Practicum 2", "sintetico", "ambos", 0)])
+        self.assertEqual(archivo.execute("SELECT mensaje_id FROM mensajes_citas_json").fetchall(), [(2,)])
+        self.assertNotIn("1100000000", json.dumps(c.execute("SELECT * FROM consulta_eventos").fetchall()))
+
+        foto = {t: c.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in sorted(tablas - {"sesiones"})}
+        r = self._migrar(carpeta)                  # segunda vez: ya es v7, no hace nada
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("Migrando", r.stdout)
+        self.assertNotIn("Rol administrador", r.stdout)
         self.assertEqual(len(os.listdir(os.path.join(carpeta, "respaldos"))), 1)
+        self.assertEqual({t: c.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in foto}, foto)
+        return c
+
+    def test_migracion_v5_a_v7_con_respaldo_y_repetible(self):
+        carpeta, ruta, antes = self._base(5)
+        c = self._comprobar_comun(carpeta, ruta, antes, 5)
+        # en la v5 no habia eventos: se derivan de `consultas`, sin pregunta ni usuario
+        self.assertEqual(c.execute("SELECT carrera_id, modo, categoria, con_respaldo, origen, dia FROM consulta_eventos ORDER BY id").fetchall(),
+                         [(1, "general", "horas", 1, "migracion", "2026-10-01"),
+                          (1, "ambos", "plazos", 0, "migracion", "2026-10-02")])
+        self.assertEqual(c.execute("SELECT * FROM evento_curso").fetchall(), [(2, 1)])
+
+    def test_migracion_v6_a_v7_con_respaldo_y_repetible(self):
+        carpeta, ruta, antes = self._base(6, """
+            INSERT INTO citas_mensaje (id, mensaje_id, documento_version_id, pagina, seccion) VALUES (1, 2, 1, 3, '2 Horas');
+            INSERT INTO consulta_eventos (id, carrera_id, curso_id, modo, categoria, con_respaldo, origen, dia) VALUES
+                (1, 1, NULL, 'general', 'horas', 1, 'migracion', '2026-10-01'),
+                (2, 1, 1, 'ambos', 'plazos', 0, 'migracion', '2026-10-02'),
+                (3, 1, 1, 'curso', 'formatos', 1, 'chat', '2026-11-03'),
+                (4, 1, NULL, 'curso', 'horas', 1, 'chat', '2026-11-04');
+            INSERT INTO parametros (clave, valor, tipo, descripcion, actualizado_por) VALUES
+                ('top_k', '8', 'entero', 'x', NULL), ('temperatura', '0.3', 'decimal', 'x', 2);
+        """)
+        c = self._comprobar_comun(carpeta, ruta, antes, 6)
+        # los eventos se copian tal cual; el curso pasa al vinculo. El evento 4 habia perdido
+        # su curso (SET NULL de la v6): sin curso, su modo es 'general'
+        self.assertEqual(c.execute("SELECT id, carrera_id, modo, categoria, con_respaldo, origen, dia FROM consulta_eventos ORDER BY id").fetchall(),
+                         [(1, 1, "general", "horas", 1, "migracion", "2026-10-01"),
+                          (2, 1, "ambos", "plazos", 0, "migracion", "2026-10-02"),
+                          (3, 1, "curso", "formatos", 1, "chat", "2026-11-03"),
+                          (4, 1, "general", "horas", 1, "chat", "2026-11-04")])
+        self.assertEqual(c.execute("SELECT * FROM evento_curso ORDER BY 1").fetchall(), [(2, 1), (3, 1)])
+        historico = c.execute("SELECT id FROM actores WHERE tipo='historico'").fetchone()[0]
+        del_docente = c.execute("SELECT actor_id FROM actor_usuario WHERE usuario_id=2").fetchone()[0]
+        self.assertEqual(dict(c.execute("SELECT clave, actualizado_por_actor_id FROM parametros "
+                                        "WHERE clave IN ('top_k', 'temperatura')").fetchall()),
+                         {"top_k": historico, "temperatura": del_docente})
+        self.assertEqual(c.execute("SELECT valor FROM parametros WHERE clave='temperatura'").fetchone()[0], "0.3")
+
+    def test_una_base_v7_con_administrador_se_unifica_con_respaldo(self):
+        """Una base ya migrada que aun tenga el rol administrador tambien pasa a tres roles."""
+        carpeta, ruta, antes = self._base(6)
+        self.assertEqual(self._migrar(carpeta).returncode, 0)
         c = sqlite3.connect(ruta)
-        self.assertEqual([c.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
-                          for t in ("citas_mensaje", "consulta_eventos")], foto)
-        c.close()
+        self.addCleanup(c.close)
+        rid = c.execute("INSERT INTO roles (nombre) VALUES ('administrador')").lastrowid
+        uid = c.execute("""INSERT INTO usuarios (usuario, nombre, correo, password, rol_id)
+                           VALUES ('admin_v7', 'Admin', 'admin_v7@prueba.local', 'x$y', ?)""", (rid,)).lastrowid
+        aid = c.execute("INSERT INTO actores (tipo) VALUES ('usuario')").lastrowid
+        c.execute("INSERT INTO actor_usuario (actor_id, usuario_id) VALUES (?,?)", (aid, uid))
+        c.commit()
+        r = self._migrar(carpeta)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Migrando", r.stdout)
+        self.assertIn("Respaldo previo a la migracion", r.stdout)
+        self.assertIn("Rol administrador integrado en coordinacion (1 cuenta", r.stdout)
+        self.assertIn("NULAS [] PROBLEMAS {}", r.stdout)
+        self.assertEqual(len(os.listdir(os.path.join(carpeta, "respaldos"))), 2)
+        self.assertEqual([f[0] for f in c.execute("SELECT nombre FROM roles ORDER BY id")],
+                         ["estudiante", "docente", "coordinacion"])
+        self.assertEqual(c.execute("""SELECT r.nombre, COUNT(uc.carrera_id) FROM usuarios u
+                                      JOIN roles r ON r.id = u.rol_id
+                                      LEFT JOIN usuario_carrera uc ON uc.usuario_id = u.id
+                                      WHERE u.usuario = 'admin_v7'""").fetchone(), ("coordinacion", 1))
 
 
 if __name__ == "__main__":

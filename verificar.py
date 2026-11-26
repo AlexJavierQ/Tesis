@@ -55,11 +55,15 @@ with bd.transaccion() as c:
     huerfanas = c.execute("PRAGMA foreign_key_check").fetchall()
     version = c.execute("PRAGMA user_version").fetchone()[0]
 esperadas = {"facultades", "carreras", "cursos", "curso_docente", "roles", "usuarios",
-             "usuario_carrera", "sesiones", "documentos", "documento_versiones",
-             "conversaciones", "mensajes", "citas_mensaje", "consulta_eventos",
-             "consultas", "logs", "parametros"}
+             "usuario_carrera", "sesiones", "actores", "actor_usuario", "documentos",
+             "documento_curso", "documento_versiones", "conversaciones", "mensajes",
+             "citas_mensaje", "consulta_eventos", "evento_curso", "logs", "parametros"}
 if esperadas - tablas:
     fallo(f"Faltan tablas: {esperadas - tablas}")
+if bd.claves_que_admiten_nulo():
+    fallo(f"Hay claves que admiten NULL: {bd.claves_que_admiten_nulo()}")
+if bd.revisar_integridad():
+    fallo(f"La base no cumple sus reglas de integridad: {bd.revisar_integridad()}")
 if version != bd.VERSION_ESQUEMA:
     fallo(f"El esquema esta en la version {version}; se esperaba la {bd.VERSION_ESQUEMA}.")
 if huerfanas:

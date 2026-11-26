@@ -3,9 +3,10 @@
 ANALITICA DE CONSULTAS con datos minimizados.
 
 Cada consulta del chat deja UN evento en la tabla `consulta_eventos`
-(nucleo/bd.py):
-  consulta_eventos(id, carrera_id -> carreras, curso_id -> cursos, modo,
-                   categoria, con_respaldo, origen, dia)
+(nucleo/bd.py) y, si fue sobre un curso, una fila en `evento_curso`:
+  consulta_eventos(id, carrera_id -> carreras, modo, categoria, con_respaldo,
+                   origen, dia)
+  evento_curso(evento_id -> consulta_eventos, curso_id -> cursos)
 
 Que NO se guarda: la pregunta literal, quien pregunto, la hora exacta ni la
 conversacion. La pregunta solo se usa, en memoria, para calcular su categoria
@@ -14,8 +15,8 @@ conversacion. La pregunta solo se usa, en memoria, para calcular su categoria
 El panel muestra unicamente AGREGADOS: totales, categorias mas consultadas y
 brechas documentales (categorias con consultas que quedaron sin respaldo).
 
-La tabla `consultas` de la v5 (pregunta literal + usuario) ya no se escribe
-ni se lee desde aqui.
+La tabla `consultas` de la v5 (pregunta literal + usuario) ya no existe en el
+esquema: al migrar a la v7 se movio a datos/archivo_v6.db.
 
 Uso: la API registra cada consulta con `registrar(...)` y el panel de
 metricas llama `resumen(carrera, curso)`.
@@ -34,13 +35,10 @@ def registrar(pregunta, con_respaldo, carrera, curso=None, modo="general",
     caid = bd.id_carrera(carrera)
     if not caid:
         return None
-    cuid = bd.id_curso(carrera, curso) if curso else None
+    cuid = bd.id_curso(carrera, curso) if curso and modo != "general" else None
     categoria = categorias.clasificar(pregunta)
-    with bd.transaccion() as c:
-        return c.execute("""INSERT INTO consulta_eventos
-                     (carrera_id, curso_id, modo, categoria, con_respaldo, origen, dia)
-                     VALUES (?,?,?,?,?,?, IFNULL(date(?), date('now','localtime')))""",
-                  (caid, cuid, modo, categoria, int(bool(con_respaldo)), origen, dia)).lastrowid
+    with bd.transaccion() as c:      # el evento y su vinculo al curso, en una sola transaccion
+        return bd._insertar_evento(c, caid, cuid, modo, categoria, con_respaldo, origen, dia)
 
 
 def _filtro(carrera, curso):
@@ -53,8 +51,9 @@ def _filtro(carrera, curso):
 
 
 _DESDE = """FROM consulta_eventos e
-            JOIN carreras ca    ON e.carrera_id = ca.id
-            LEFT JOIN cursos cu ON e.curso_id = cu.id """
+            JOIN carreras ca          ON e.carrera_id = ca.id
+            LEFT JOIN evento_curso ec ON ec.evento_id = e.id
+            LEFT JOIN cursos cu       ON ec.curso_id = cu.id """
 
 
 def resumen(carrera, curso=None):

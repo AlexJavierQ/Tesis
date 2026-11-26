@@ -1,208 +1,91 @@
-# Diseño de base de datos (esquema v6)
+# Diseño de base de datos (esquema v7)
 
 El sistema usa **dos almacenes** y los PDF en disco:
 
 | Almacén | Tecnología | Ubicación | Qué guarda |
 |---|---|---|---|
-| Relacional | SQLite | `datos/sistema.db` | Toda la información del sistema (**17 tablas**, 23 claves foráneas) |
+| Relacional | SQLite | `datos/sistema.db` | Toda la información del sistema (**20 tablas**, 24 claves foráneas) |
 | Vectores | ChromaDB | `datos/chroma_db/` | Fragmentos de los PDF y sus embeddings |
 | Archivos | carpetas | `datos/docs/<carrera>/global/` y `datos/docs/<carrera>/cursos/<curso>/` | Los PDF; las versiones anteriores, en la subcarpeta `_versiones/` |
 
-![Modelo de datos](modelo_bd_sql.png)
+**Regla del esquema v7: ninguna clave primaria ni foránea admite `NULL`.** Una
+relación opcional no se guarda como una clave foránea vacía: se guarda como una
+fila que existe o no existe en una **tabla de vínculo** cuyas claves sí son
+obligatorias. La prueba `test_ninguna_clave_admite_nulos` lo comprueba sobre la
+definición real de cada tabla.
 
-El diagrama se genera con `python documentacion/generar_modelo_bd.py` y dibuja
-las 23 claves foráneas de `nucleo/bd.py`: línea continua si la FK es obligatoria
-(NOT NULL) y discontinua si admite NULL.
+El diseño se presenta en dos pasos:
 
-**Qué cambió de la v5 a la v6** (migración aditiva, no borra nada):
+1. **Modelo conceptual**: las entidades que piden los requisitos.
 
-| Cambio | Para qué | Requisitos |
+   ![Modelo conceptual](modelo_conceptual.png)
+
+2. **Modelo lógico normalizado**: lo que la base necesita para funcionar
+   (claves, tablas de vínculo, auditoría y configuración).
+
+   ![Modelo lógico](modelo_bd_sql.png)
+
+Para comparar, este era el esquema anterior (v6), con las siete claves
+foráneas que admitían `NULL` marcadas en rojo:
+
+![Esquema anterior v6](modelo_bd_v6_anterior.png)
+
+Los diagramas se generan con `python documentacion/generar_modelo_conceptual.py`
+y `python documentacion/generar_modelo_bd.py` (este último dibuja el v6 y el v7).
+
+**Qué cambió de la v6 a la v7:**
+
+| En la v6 | En la v7 | Por qué |
 |---|---|---|
-| Tabla `citas_mensaje` | Cada cita queda enlazada por clave foránea a la **versión exacta** del documento que respaldó la respuesta | RF-06, RF-12, RF-15, RNF-09 |
-| Tabla `consulta_eventos` | Analítica **minimizada**: categoría de la consulta, sin pregunta literal, sin usuario y con la fecha truncada al día | RF-17, RF-21, RNF-04 |
-| 5 disparadores | Reglas que una FK sola no expresa (curso y carrera coherentes; solo docentes de la carrera se asignan a un curso) | RF-13, RF-18, RF-19 |
-| `consultas` pasa a **legado** | Guardaba la pregunta literal ligada al usuario; ya no se escribe ni se lee | RNF-04 |
+| `documentos.curso_id` (nulo = normativa general) | `documentos.ambito` + tabla `documento_curso` | El curso es opcional: el vínculo existe solo si el documento es de un curso |
+| `consulta_eventos.curso_id` (nulo = consulta general) | tabla `evento_curso` | Igual que el anterior |
+| `documento_versiones.subido_por`, `logs.usuario_id`, `parametros.actualizado_por` (nulos) | `actor_id` → tablas `actores` y `actor_usuario` | Distinguir una persona, el sistema, alguien sin sesión y un origen histórico, sin usuarios ficticios |
+| `sesiones.token` y `parametros.clave` sin `NOT NULL` | Toda clave primaria con `NOT NULL` explícito | En SQLite una clave primaria de texto admite `NULL` si no se declara |
+| `mensajes.citas` (JSON) | Se retira | Era una copia de lo que ya está en `citas_mensaje` |
+| Tabla `consultas` (legado v5) | Sale del esquema | Tenía dos claves nulas y la pregunta literal ligada al usuario |
+| 5 disparadores | 13 disparadores | Las reglas entre una fila y su vínculo |
+
+Lo que sale del esquema **no se borra**: se mueve a `datos/archivo_v6.db`
+(ver la sección 4).
 
 ---
 
-## 1. Diagrama entidad-relación
-
-```mermaid
-erDiagram
-    facultades ||--o{ carreras : agrupa
-    carreras ||--o{ cursos : contiene
-    roles ||--o{ usuarios : clasifica
-    usuarios ||--o{ sesiones : inicia
-    usuarios ||--o{ usuario_carrera : pertenece
-    carreras ||--o{ usuario_carrera : admite
-    cursos ||--o{ curso_docente : "lo dictan"
-    usuarios ||--o{ curso_docente : dicta
-    carreras ||--o{ documentos : delimita
-    cursos o|--o{ documentos : contextualiza
-    documentos ||--|{ documento_versiones : versiona
-    usuarios o|--o{ documento_versiones : publica
-    usuarios ||--o{ conversaciones : posee
-    conversaciones ||--o{ mensajes : contiene
-    mensajes ||--o{ citas_mensaje : fundamenta
-    documento_versiones ||--o{ citas_mensaje : respalda
-    carreras ||--o{ consulta_eventos : agrupa
-    cursos o|--o{ consulta_eventos : clasifica
-    carreras ||--o{ consultas : "legado v5"
-    cursos o|--o{ consultas : "legado v5"
-    usuarios o|--o{ consultas : "legado v5"
-    usuarios o|--o{ logs : registra
-    usuarios o|--o{ parametros : actualiza
-
-    facultades {
-        int id PK
-        text nombre UK
-    }
-    carreras {
-        int id PK
-        int facultad_id FK
-        text nombre UK
-    }
-    cursos {
-        int id PK
-        int carrera_id FK
-        text nombre "unico por carrera"
-    }
-    roles {
-        int id PK
-        text nombre UK
-    }
-    usuarios {
-        int id PK
-        int rol_id FK
-        text usuario UK
-        text nombre
-        text correo UK
-        text password "hash PBKDF2"
-        int activo
-        datetime creado_en
-    }
-    usuario_carrera {
-        int usuario_id PK,FK
-        int carrera_id PK,FK
-    }
-    curso_docente {
-        int curso_id PK,FK
-        int usuario_id PK,FK
-    }
-    sesiones {
-        text token PK
-        int usuario_id FK
-        datetime creado_en
-        datetime expira_en
-    }
-    documentos {
-        int id PK
-        int carrera_id FK
-        int curso_id FK "NULL = normativa general"
-        text nombre
-        int activo
-        text vigencia
-        datetime creado_en
-    }
-    documento_versiones {
-        int id PK
-        int documento_id FK
-        int numero "unico por documento"
-        text ruta UK
-        int fragmentos
-        int subido_por FK
-        datetime subido_en
-        int restaurada_de
-    }
-    conversaciones {
-        int id PK
-        int usuario_id FK
-        text titulo
-        datetime iniciada_en
-        text resumen
-        int resumen_hasta
-    }
-    mensajes {
-        int id PK
-        int conversacion_id FK
-        text rol "user o bot"
-        text texto
-        text citas "JSON, copia de compatibilidad v5"
-        datetime creado_en
-    }
-    citas_mensaje {
-        int id PK
-        int mensaje_id FK
-        int documento_version_id FK
-        int pagina
-        text seccion
-    }
-    consulta_eventos {
-        int id PK
-        int carrera_id FK
-        int curso_id FK "NULL = normativa general"
-        text modo "general, curso o ambos"
-        text categoria "vocabulario cerrado"
-        int con_respaldo
-        text origen "chat, migracion o sintetico"
-        date dia "sin hora"
-    }
-    consultas {
-        int id PK
-        int carrera_id FK
-        int curso_id FK
-        int usuario_id FK
-        text modo
-        text pregunta "literal - legado"
-        int respondida
-        datetime creado_en
-    }
-    logs {
-        int id PK
-        int usuario_id FK
-        text accion
-        text detalle
-        datetime creado_en
-    }
-    parametros {
-        text clave PK
-        text valor
-        text tipo
-        real minimo
-        real maximo
-        text descripcion
-        int actualizado_por FK
-        datetime actualizado_en
-    }
-```
-
-### Las relaciones, una por una
+## 1. Las relaciones, una por una
 
 | # | Relación (hija → padre) | Cardinalidad | Al borrar el padre | Qué significa |
 |---|---|---|---|---|
-| 1 | `carreras.facultad_id` → `facultades` | N:1 obligatoria | RESTRICT | Una carrera pertenece a una facultad; no se borra una facultad con carreras |
-| 2 | `cursos.carrera_id` → `carreras` | N:1 obligatoria | CASCADE | Un curso existe dentro de una carrera |
-| 3 | `usuarios.rol_id` → `roles` | N:1 obligatoria | RESTRICT | Cada usuario tiene exactamente un rol |
+| 1 | `carreras.facultad_id` → `facultades` | N:1 | RESTRICT | Una carrera pertenece a una facultad; no se borra una facultad con carreras |
+| 2 | `cursos.carrera_id` → `carreras` | N:1 | CASCADE | Un curso existe dentro de una carrera |
+| 3 | `usuarios.rol_id` → `roles` | N:1 | RESTRICT | Cada usuario tiene exactamente un rol |
 | 4-5 | `usuario_carrera` → `usuarios`, `carreras` | N:M | CASCADE | A qué carreras pertenece cada usuario (define su ámbito de acceso) |
 | 6-7 | `curso_docente` → `cursos`, `usuarios` | N:M | CASCADE | Qué docentes dictan cada curso (define qué gestiona cada docente) |
-| 8 | `sesiones.usuario_id` → `usuarios` | N:1 obligatoria | CASCADE | Sesiones abiertas de un usuario; se revocan al desactivarlo |
-| 9 | `documentos.carrera_id` → `carreras` | N:1 obligatoria | CASCADE | Todo documento es de una carrera |
-| 10 | `documentos.curso_id` → `cursos` | N:1 opcional | CASCADE | Si tiene curso, es material de ese curso; si es NULL, es normativa general |
-| 11 | `documento_versiones.documento_id` → `documentos` | N:1 obligatoria | CASCADE | Cada subida del PDF es una versión; un documento tiene al menos una |
-| 12 | `documento_versiones.subido_por` → `usuarios` | N:1 opcional | SET NULL | Quién publicó la versión (se conserva la versión aunque se borre el usuario) |
-| 13 | `conversaciones.usuario_id` → `usuarios` | N:1 obligatoria | CASCADE | El historial es de su dueño |
-| 14 | `mensajes.conversacion_id` → `conversaciones` | N:1 obligatoria | CASCADE | Mensajes de una conversación |
-| 15 | `citas_mensaje.mensaje_id` → `mensajes` | N:1 obligatoria | CASCADE | Citas de una respuesta; se van con ella |
-| 16 | `citas_mensaje.documento_version_id` → `documento_versiones` | N:1 obligatoria | **RESTRICT** | La versión citada no se puede borrar mientras una respuesta la cite |
-| 17 | `consulta_eventos.carrera_id` → `carreras` | N:1 obligatoria | RESTRICT | Ámbito del evento analítico |
-| 18 | `consulta_eventos.curso_id` → `cursos` | N:1 opcional | SET NULL | Curso desde el que se consultó, si lo hubo |
-| 19-21 | `consultas` → `carreras`, `cursos`, `usuarios` | legado v5 | CASCADE / SET NULL | Sin uso desde la v6 |
-| 22 | `logs.usuario_id` → `usuarios` | N:1 opcional | SET NULL | Bitácora: quién hizo qué |
-| 23 | `parametros.actualizado_por` → `usuarios` | N:1 opcional | SET NULL | Quién cambió un parámetro |
+| 8 | `sesiones.usuario_id` → `usuarios` | N:1 | CASCADE | Sesiones abiertas de un usuario; se revocan al desactivarlo |
+| 9 | `actor_usuario.actor_id` → `actores` | 0..1 : 1 | RESTRICT | El actor que representa a una cuenta |
+| 10 | `actor_usuario.usuario_id` → `usuarios` | 0..1 : 1 | CASCADE | Al eliminar la cuenta cae el vínculo; el actor queda como «usuario eliminado» |
+| 11 | `documentos.carrera_id` → `carreras` | N:1 | CASCADE | Todo documento es de una carrera |
+| 12 | `documento_curso.documento_id` → `documentos` | 0..1 : 1 | CASCADE | El vínculo se va con su documento |
+| 13 | `documento_curso.curso_id` → `cursos` | N:1 | **RESTRICT** | No se elimina un curso que tiene documentos |
+| 14 | `documento_versiones.documento_id` → `documentos` | N:1 | CASCADE | Cada subida del PDF es una versión; un documento tiene al menos una |
+| 15 | `documento_versiones.actor_id` → `actores` | N:1 | RESTRICT | Quién publicó la versión |
+| 16 | `conversaciones.usuario_id` → `usuarios` | N:1 | CASCADE | El historial es de su dueño |
+| 17 | `mensajes.conversacion_id` → `conversaciones` | N:1 | CASCADE | Mensajes de una conversación |
+| 18 | `citas_mensaje.mensaje_id` → `mensajes` | N:1 | CASCADE | Citas de una respuesta; se van con ella |
+| 19 | `citas_mensaje.documento_version_id` → `documento_versiones` | N:1 | **RESTRICT** | La versión citada no se puede borrar mientras una respuesta la cite |
+| 20 | `consulta_eventos.carrera_id` → `carreras` | N:1 | RESTRICT | Ámbito del evento analítico |
+| 21 | `evento_curso.evento_id` → `consulta_eventos` | 0..1 : 1 | CASCADE | El vínculo se va con su evento |
+| 22 | `evento_curso.curso_id` → `cursos` | N:1 | **RESTRICT** | No se elimina un curso que tiene consultas registradas |
+| 23 | `logs.actor_id` → `actores` | N:1 | RESTRICT | Bitácora: quién hizo qué |
+| 24 | `parametros.actualizado_por_actor_id` → `actores` | N:1 | RESTRICT | Quién cambió un parámetro |
 
-`consulta_eventos` **no tiene relación con `usuarios`, `conversaciones` ni
-`mensajes`**: es deliberado, para que la analítica no pueda vincularse a una
-persona.
+Las 24 son obligatorias. `consulta_eventos` **no tiene relación con `usuarios`,
+`conversaciones` ni `mensajes`**: es deliberado, para que la analítica no pueda
+vincularse a una persona.
+
+**Por qué `RESTRICT` en los vínculos con `cursos`.** Si el vínculo cayera en
+cascada al eliminar un curso, el documento sobreviviría sin él y pasaría a
+tratarse como normativa general: el material de un curso aparecería en las
+respuestas generales. Con `RESTRICT`, primero hay que eliminar o conservar esos
+documentos de forma explícita.
 
 ---
 
@@ -219,14 +102,30 @@ Definido en `nucleo/bd.py`, que es la **fuente de verdad** del esquema.
 | `cursos` | id, carrera_id, nombre | único por (carrera, nombre) |
 | `curso_docente` | curso_id, usuario_id | PK compuesta. **Disparador:** solo acepta un usuario con rol docente que pertenezca a la carrera del curso |
 
-### Usuarios y acceso
+### Identidad y actores
 
 | Tabla | Columnas | Reglas |
 |---|---|---|
-| `roles` | id, nombre | estudiante, docente, coordinacion, administrador |
+| `roles` | id, nombre | estudiante, docente, coordinacion |
 | `usuarios` | id, usuario, nombre, correo, password, rol_id, activo, creado_en | usuario y correo únicos; correo con formato validado; password = hash PBKDF2-HMAC-SHA256 con sal (nunca en claro) |
 | `usuario_carrera` | usuario_id, carrera_id | PK compuesta |
 | `sesiones` | token, usuario_id, creado_en, expira_en | el token viaja solo en el encabezado `Authorization`; caduca según el parámetro `horas_sesion` |
+| `actores` | id, tipo | tipo ∈ {usuario, sistema, anonimo, historico}; de los tres últimos solo hay uno (índice único parcial) |
+| `actor_usuario` | actor_id, usuario_id | PK = actor_id; usuario_id único. **Disparador:** solo para actores de tipo `usuario` |
+
+Un **actor** es quien hizo una acción que se audita:
+
+| Tipo | Quién es | Cuándo se usa |
+|---|---|---|
+| `usuario` | Una cuenta | Subir un documento, cambiar un parámetro, cualquier acción con sesión |
+| `sistema` | Una tarea automática | La carga inicial de la carpeta de documentos y los valores por defecto de los parámetros |
+| `anonimo` | Alguien sin sesión | Un intento de ingreso fallido |
+| `historico` | Origen no registrado | Las filas que en la v6 no tenían autor; no se le atribuyen a nadie |
+
+El actor de una cuenta se crea junto con ella, en la misma transacción. Al
+**eliminar una cuenta**, su vínculo cae y el actor se conserva si dejó rastro
+(versiones, bitácora o parámetros): ese rastro se muestra como «usuario
+eliminado». Si no dejó rastro, el actor se elimina con la cuenta.
 
 Un usuario **desactivado** (`activo = 0`) no puede iniciar sesión y sus
 sesiones abiertas se cierran. Si a un docente se le retira una carrera o deja
@@ -239,16 +138,21 @@ oculta lo que cada rol no usa):
 |---|---|---|
 | estudiante | Chat sobre las carreras a las que pertenece, su propio historial, abrir las páginas citadas de documentos de su carrera | Ver documentos, métricas o usuarios; leer conversaciones ajenas; consultar otra carrera |
 | docente | Documentos y análisis de consultas de **sus cursos asignados** | Tocar cursos ajenos o la normativa general; asignar docentes; usar el chat |
-| coordinacion | En **sus carreras**: normativa general, cursos, asignación de docentes, estudiantes y docentes, panel de análisis | Salir de sus carreras; crear coordinadores o administradores; alterar lo que un usuario compartido tiene en otra carrera |
-| administrador | Facultades y carreras, todos los usuarios, parámetros, bitácora | Ver documentos ni análisis de consultas (no pertenece a carreras) |
+| coordinacion | En **sus carreras**: normativa general, cursos, asignación de docentes y panel de estadísticas. En todo el sistema: carreras, usuarios, parámetros y bitácora | Ver documentos o estadísticas de una carrera que no tiene a su cargo; cambiar su propio rol, desactivarse o eliminarse |
 
 ### Documentos del RAG
 
 | Tabla | Columnas | Reglas |
 |---|---|---|
-| `documentos` | id, carrera_id, curso_id, nombre, activo, vigencia, creado_en | único por (carrera, curso o general, nombre). **Disparador:** si tiene curso, el curso debe ser de esa misma carrera |
-| `documento_versiones` | id, documento_id, numero, ruta, fragmentos, subido_por, subido_en, restaurada_de | número ≥ 1 y único por documento; ruta única |
+| `documentos` | id, carrera_id, nombre, ambito, activo, vigencia, creado_en | ambito ∈ {general, curso}. Entre los generales, el nombre es único por carrera (índice único parcial). **Disparador:** carrera, nombre y ámbito no cambian |
+| `documento_curso` | documento_id, curso_id | PK = documento_id. **Disparadores:** solo para un documento de ámbito `curso`, con un curso de su misma carrera y sin repetir el nombre dentro del curso; el vínculo no se modifica ni se quita suelto |
+| `documento_versiones` | id, documento_id, numero, ruta, fragmentos, actor_id, subido_en, restaurada_de | número ≥ 1 y único por documento; ruta única |
 
+- `ambito` es un **discriminador**: dice de qué clase es el documento y no
+  cambia. Permite que la unicidad del nombre de la normativa general sea
+  declarativa y que el disparador rechace un vínculo que la contradiga.
+- `restaurada_de` es un dato informativo (el número de la versión copiada), no
+  una clave foránea.
 - Subir un PDF con un nombre que ya existe en ese ámbito crea la **versión
   siguiente**. La anterior se mueve a `_versiones/` y su `ruta` se actualiza.
 - **Restaurar** funciona como `git revert`: restaurar la v1 cuando la vigente
@@ -264,7 +168,7 @@ oculta lo que cada rol no usa):
 | Tabla | Columnas | Reglas |
 |---|---|---|
 | `conversaciones` | id, usuario_id, titulo, iniciada_en, resumen, resumen_hasta | solo su dueño la lee, la usa o la borra |
-| `mensajes` | id, conversacion_id, rol, texto, citas, creado_en | rol ∈ {user, bot}; `citas` es un JSON que se conserva como copia de compatibilidad con la v5 |
+| `mensajes` | id, conversacion_id, rol, texto, creado_en | rol ∈ {user, bot} |
 | `citas_mensaje` | id, mensaje_id, documento_version_id, pagina, seccion | página ≥ 1; única por (mensaje, versión, página, sección) |
 
 **Cómo se abre una cita.** La respuesta del chat trae, por cada cita,
@@ -275,15 +179,16 @@ v2, una respuesta antigua sigue mostrando la página de la v1 que la respaldó.
 
 La **memoria conversacional** (`nucleo/memoria.py`) usa `conversaciones.resumen`
 y `resumen_hasta`; solo sirve para entender la pregunta: la respuesta sale
-únicamente de los documentos.
+únicamente de los documentos. `resumen_hasta` es una marca de avance (los
+mensajes con id menor o igual ya están resumidos; 0 = ninguno), no una
+referencia a un mensaje.
 
-### Analítica y auditoría
+### Analítica
 
 | Tabla | Columnas | Reglas |
 |---|---|---|
-| `consulta_eventos` | id, carrera_id, curso_id, modo, categoria, con_respaldo, origen, dia | categoría ∈ vocabulario cerrado; modo ∈ {general, curso, ambos}; origen ∈ {chat, migracion, sintetico}; `dia` es una fecha sin hora. **Disparador:** el curso debe ser de la carrera |
-| `consultas` | id, carrera_id, curso_id, usuario_id, modo, pregunta, respondida, creado_en | **Legado v5.** No se escribe ni se lee |
-| `logs` | id, usuario_id, accion, detalle, creado_en | bitácora: login, login fallido, altas, bajas, cambios de documentos y de parámetros |
+| `consulta_eventos` | id, carrera_id, modo, categoria, con_respaldo, origen, dia | categoría ∈ vocabulario cerrado; modo ∈ {general, curso, ambos}; origen ∈ {chat, migracion, sintetico}; `dia` es una fecha sin hora. **Disparador:** carrera y modo no cambian |
+| `evento_curso` | evento_id, curso_id | PK = evento_id. **Disparadores:** solo para una consulta que no es de modo `general`, con un curso de su misma carrera; el vínculo no se modifica ni se quita suelto |
 
 **Categorías** (`nucleo/categorias.py`): `horas`, `plazos`, `formatos`,
 `evaluacion`, `requisitos`, `tramites`, `otros`. La pregunta se clasifica en
@@ -296,32 +201,54 @@ más consultadas, **brechas documentales** (categorías con consultas sin
 respaldo) y, para la coordinación, el reparto por ámbito (normativa general y
 cada curso). Los saludos y agradecimientos no se cuentan como consultas.
 
-### Configuración del sistema
+### Auditoría y configuración
 
 | Tabla | Columnas | Nota |
 |---|---|---|
-| `parametros` | clave, valor, tipo, minimo, maximo, descripcion, actualizado_por, actualizado_en | valores que antes estaban fijos en el código |
+| `logs` | id, actor_id, accion, detalle, creado_en | bitácora: login, login fallido, altas, bajas, cambios de documentos y de parámetros |
+| `parametros` | clave, valor, tipo, minimo, maximo, descripcion, actualizado_por_actor_id, actualizado_en | valores que antes estaban fijos en el código |
 
-El administrador los cambia desde **Configuración** (umbral de similitud, top-k,
-máximo de citas, modelo, temperatura, horas de sesión, tamaño máximo de PDF y
-los mensajes fijos del asistente). Cada valor se valida por tipo y rango, y
-cada cambio queda en `logs`. La **API key** del modelo no es un parámetro: es un
-secreto y se queda en `secretos.toml` o en variables de entorno.
+La coordinación cambia los parámetros desde **Configuración** (umbral de
+similitud, top-k, máximo de citas, modelo, temperatura, horas de sesión, tamaño
+máximo de PDF y los mensajes fijos del asistente). Cada valor se valida por
+tipo y rango, y cada cambio queda en `logs`. La **API key** del modelo no es un
+parámetro: es un secreto y se queda en `secretos.toml` o en variables de entorno.
 
 ---
 
 ## 3. Reglas de integridad
 
+- **Ninguna clave admite `NULL`**: toda clave primaria y toda clave foránea
+  están declaradas `NOT NULL`. `bd.claves_que_admiten_nulo()` lo revisa sobre
+  `PRAGMA table_info` y `PRAGMA foreign_key_list`.
 - **Claves foráneas** activadas en cada conexión (`PRAGMA foreign_keys = ON`)
   y con `ON DELETE` definido (ver la tabla de relaciones).
 - **CHECK** en los valores cerrados: `activo IN (0,1)`, `rol IN ('user','bot')`,
-  `modo`, `categoria`, `origen`, formato de correo, nombres no vacíos, página ≥ 1.
+  `ambito`, `modo`, `tipo`, `categoria`, `origen`, formato de correo, nombres no
+  vacíos, página ≥ 1.
+- **Índices únicos parciales**: un solo actor `sistema`, `anonimo` e
+  `historico`; nombre único entre los documentos generales de una carrera.
 - **Fechas**: columnas `DATETIME` (o `DATE` en `consulta_eventos.dia`) que se
   llenan solas y tienen un `CHECK` que rechaza texto que no sea una fecha válida.
-- **Disparadores** (lo que una FK no puede expresar):
-  - `trg_documentos_curso_carrera_ins/upd` y `trg_consulta_eventos_curso_carrera_ins/upd`:
-    un documento o un evento con curso debe ser de la carrera de ese curso.
-  - `trg_curso_docente_ins`: solo se asigna a un curso a un docente de su carrera.
+- **Disparadores** (lo que una clave foránea no puede expresar):
+
+  | Disparadores | Regla |
+  |---|---|
+  | `trg_documento_curso_ins` | El vínculo exige un documento de ámbito `curso`, un curso de su carrera y un nombre que no se repita en el curso |
+  | `trg_evento_curso_ins` | El vínculo exige una consulta que no sea de modo `general` y un curso de su carrera |
+  | `trg_actor_usuario_ins` | Solo un actor de tipo `usuario` se vincula con una cuenta |
+  | `trg_*_upd` (3) | Un vínculo no se modifica |
+  | `trg_*_del` (3) | Un vínculo no se quita suelto: solo desaparece junto con la fila a la que pertenece |
+  | `trg_documentos_fijo`, `trg_consulta_eventos_fijo`, `trg_actores_fijo` | Los discriminadores (`ambito`, `modo`, `tipo`), la carrera y el nombre de un documento no cambian |
+  | `trg_curso_docente_ins` | Solo se asigna a un curso a un docente de su carrera |
+
+- **Lo que la base no puede exigir sola.** Que una fila de ámbito `curso`
+  *tenga* su vínculo: la fila madre se inserta primero y los disparadores de
+  SQLite no se pueden diferir al final de la transacción. Lo garantiza el
+  código, que inserta ambas filas en una misma transacción
+  (`bd.registrar_version`, `bd._insertar_evento`, `auth.crear_usuario`), y lo
+  comprueba `bd.revisar_integridad()`, que `verificar.py` ejecuta en cada
+  arranque de verificación.
 - **Transacciones**: cada operación corre dentro de `bd.transaccion()`; si algo
   falla se hace `ROLLBACK`.
 - **Índices** sobre las claves foráneas más consultadas.
@@ -338,9 +265,9 @@ Todas estas reglas tienen prueba automática en `pruebas/test_v1_seguridad.py`
 | Dato | Dónde vive | Quién lo ve | Retención |
 |---|---|---|---|
 | Preguntas y respuestas | `mensajes` (historial del estudiante) | Solo su dueño | Hasta que el estudiante borra la conversación o se elimina su cuenta (CASCADE) |
-| Analítica | `consulta_eventos` | Coordinación (su carrera) y docente (su curso), solo como agregados | Indefinida: no contiene pregunta, usuario ni hora |
-| Bitácora | `logs` | Administrador | Pendiente de definir con la institución |
-| Consultas literales v5 | `consultas` (legado) | Nadie (ninguna ruta la lee) | **Pendiente de decisión.** No se borra automáticamente |
+| Analítica | `consulta_eventos` y `evento_curso` | Coordinación (su carrera) y docente (su curso), solo como agregados | Indefinida: no contiene pregunta, usuario ni hora |
+| Bitácora | `logs` | Coordinación | Pendiente de definir con la institución |
+| Consultas literales v5 y JSON de citas | `datos/archivo_v6.db` (fuera del esquema) | Nadie: ninguna ruta lo lee | **Pendiente de decisión.** No se borra automáticamente |
 
 - Borrar una conversación elimina sus mensajes y sus citas; los agregados no
   cambian porque no están vinculados a ella.
@@ -348,40 +275,54 @@ Todas estas reglas tienen prueba automática en `pruebas/test_v1_seguridad.py`
   agregado pequeño (por ejemplo "1 consulta de plazos hoy en el curso X") podría
   atribuirse a alguien. Mitigación pendiente de validar: umbral mínimo de
   frecuencia antes de mostrar una categoría.
-- Depuración manual de la tabla legado, **solo cuando la institución apruebe la
-  política** (previo respaldo; sus datos ya están representados, sin texto ni
-  usuario, en `consulta_eventos` con origen `migracion`):
-
-  ```sql
-  -- opción A: conservar el texto pero desvincularlo de la persona
-  UPDATE consultas SET usuario_id = NULL;
-  -- opción B: eliminar las preguntas literales
-  DELETE FROM consultas;
-  ```
+- **Archivo de legado** (`datos/archivo_v6.db`, no viaja en git): al migrar a la
+  v7, la tabla `consultas` de la v5 (pregunta literal y usuario) y el JSON de
+  citas de `mensajes` salen de `sistema.db` y se guardan ahí, en dos tablas sin
+  relaciones (`consultas_v5` y `mensajes_citas_json`). Sus datos ya están
+  representados en el esquema: los eventos en `consulta_eventos` (sin texto ni
+  usuario) y las citas en `citas_mensaje`. El archivo se puede eliminar cuando
+  la institución apruebe la política de retención.
 
 ---
 
 ## 5. Versiones del esquema y migraciones
 
-La versión se guarda en `PRAGMA user_version` (= 6). Al arrancar,
+La versión se guarda en `PRAGMA user_version` (= 7). Al arrancar,
 `bd.inicializar()` lleva una base antigua a la versión actual:
 
 | De → a | Qué hace |
 |---|---|
 | v1 | Se recrea (era otro modelo, solo datos de demostración) |
-| v2 → v3 | Columna `restaurada_de`; a cada docente se le asignan los cursos de su carrera para que no pierda acceso |
-| v3 → v4 | Columnas del resumen de la memoria conversacional |
-| v4 → v5 | Columna `vigencia` de los documentos |
-| **v5 → v6** | Tablas `citas_mensaje` y `consulta_eventos`, disparadores e índices. Copia las citas del JSON a `citas_mensaje` y deriva un evento (sin texto ni usuario, origen `migracion`) por cada fila de `consultas` |
+| v2 → v5 | Cambios aditivos en sitio: columnas `restaurada_de`, resumen de la memoria y `vigencia` |
+| v5 → v6 | Tablas `citas_mensaje` y `consulta_eventos` (ya no es un paso propio: se resuelve dentro de la migración a v7) |
+| **v5 o v6 → v7** | Reconstruye el esquema con la regla de claves sin nulos (ver abajo) |
 
-Garantías de la migración v6, comprobadas en la prueba
-`PruebasMigracionV6` y en el ensayo sobre una copia de la base real:
+**Cómo migra a v7.** La base nueva se arma en **otro archivo**
+(`sistema.db.v7`), se llenan sus tablas desde la anterior y solo si supera las
+comprobaciones reemplaza a `sistema.db`. Si algo falla, la base original queda
+exactamente como estaba.
 
-1. **Respaldo automático** previo en `datos/respaldos/sistema_v5_<fecha>.db`
+| Dato en la base anterior | En la v7 |
+|---|---|
+| `documentos.curso_id` nulo / con valor | `ambito = 'general'` / `ambito = 'curso'` y una fila en `documento_curso` |
+| `consulta_eventos.curso_id` | Una fila en `evento_curso`. Un evento sin curso es de modo `general` |
+| `subido_por`, `usuario_id`, `actualizado_por` con valor | El actor de esa cuenta |
+| Esos mismos campos en nulo | El actor `historico` (no se le atribuyen a nadie) |
+| `mensajes.citas` (JSON) | Ya está en `citas_mensaje`; el JSON va al archivo de legado |
+| Tabla `consultas` | Va al archivo de legado. Si la base era v5, de ella se derivan los eventos |
+
+Garantías, comprobadas en `PruebasMigracionV7` (desde una base v5 y desde una
+v6) y en el ensayo sobre una copia de la base real:
+
+1. **Respaldo automático** previo en `datos/respaldos/sistema_v<n>_<fecha>.db`
    (API de backup de SQLite).
-2. **Aditiva:** las 15 tablas anteriores quedan idénticas fila por fila.
-3. **Íntegra:** `PRAGMA integrity_check = ok` y `PRAGMA foreign_key_check` vacío.
-4. **Repetible:** volver a arrancar no duplica filas ni crea otro respaldo.
+2. **Conserva los `id`**: ChromaDB guarda `documento_id` y `version` en cada
+   fragmento, así que el índice vectorial no se reconstruye.
+3. **No pierde filas**: las tablas que no cambian de forma quedan idénticas y
+   las demás conservan su número de filas.
+4. **Íntegra:** `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check` vacío,
+   ninguna clave admite nulo y `bd.revisar_integridad()` no reporta problemas.
+5. **Repetible:** volver a arrancar no migra de nuevo ni crea otro respaldo.
 
 Para volver atrás basta restaurar el respaldo sobre `datos/sistema.db` con el
 código anterior.

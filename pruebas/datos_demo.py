@@ -6,7 +6,7 @@ DATOS SINTETICOS para la demostracion de la V1. SOLO USO LOCAL.
     python -m pruebas.datos_demo --quitar   # retira lo que este script creo
 
 Que crea (nada de esto son datos reales ni resultados de evaluacion):
-  - Las cuentas de prueba de siempre (estudiante, docente, coord, admin).
+  - Las cuentas de prueba de siempre (estudiante, docente, coord).
   - Un segundo curso de Computacion ("Practicum 3") con otro docente
     (docente2), para mostrar que un docente no gestiona cursos ajenos.
   - Una segunda carrera ("electronica") con su coordinacion (coord2) y un
@@ -98,7 +98,7 @@ def crear():
     else:
         print(f"  Ya habia {ya} eventos sinteticos: no se agregan mas.")
     print("Datos de demostracion listos. Cuentas (contrasena demo2026):")
-    print("  estudiante, docente, coord, admin   -> Computacion")
+    print("  estudiante, docente, coord          -> Computacion")
     print("  docente2                            -> Computacion, curso Practicum 3")
     print("  coord2, estudiante2                 -> Electronica (carrera sintetica)")
 
@@ -114,8 +114,8 @@ def quitar():
         for carrera, curso in ((COMPUTACION, CURSO_3), (OTRA, CURSO_OTRA)):
             c.execute("""DELETE FROM cursos WHERE nombre=?
                          AND carrera_id = (SELECT id FROM carreras WHERE nombre=?)
-                         AND id NOT IN (SELECT curso_id FROM documentos WHERE curso_id IS NOT NULL)
-                         AND id NOT IN (SELECT curso_id FROM consulta_eventos WHERE curso_id IS NOT NULL)""",
+                         AND id NOT IN (SELECT curso_id FROM documento_curso)
+                         AND id NOT IN (SELECT curso_id FROM evento_curso)""",
                       (curso, carrera))
         c.execute("""DELETE FROM carreras WHERE nombre=?
                      AND id NOT IN (SELECT carrera_id FROM cursos)
@@ -127,7 +127,7 @@ def quitar():
                     os.path.join(bd.DOCS, OTRA)):
         if os.path.isdir(carpeta) and not os.listdir(carpeta):
             os.rmdir(carpeta)
-    print("Datos de demostracion retirados (las cuentas estudiante/docente/coord/admin se conservan).")
+    print("Datos de demostracion retirados (las cuentas estudiante/docente/coord se conservan).")
 
 
 if __name__ == "__main__":

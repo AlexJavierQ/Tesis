@@ -27,7 +27,7 @@ asistente la menciona cuando cita fechas o plazos.
           núcleo Python (nucleo/)
   rag · busqueda · memoria · ingest · pdfreader · llm · auth · bd · ...
         |                 |                    |
-  SQLite (17 tablas)   ChromaDB (vectores)   PDFs en datos/docs/
+  SQLite (20 tablas)   ChromaDB (vectores)   PDFs en datos/docs/
                           |
                 Groq (modelo openai/gpt-oss-20b)
 ```
@@ -67,10 +67,10 @@ instalación nueva registra los PDF de `datos/docs/` con la vigencia indicada en
 `datos/docs/vigencias.json`. Requiere Node.js para React, y la primera vez
 descarga el modelo de embeddings (~470 MB), así que necesita internet.
 
-**Primer acceso:** si la base de datos no tiene usuarios, se crea `admin`. Su
-contraseña es `ADMIN_PASSWORD` (en `secretos.toml`) o, si no la defines, una al
-azar que se muestra una sola vez en la consola. Desde **Usuarios** el
-administrador crea a la coordinación y le asigna sus carreras.
+**Primer acceso:** si la base de datos no tiene usuarios, se crea la cuenta
+`coordinacion`. Su contraseña es `ADMIN_PASSWORD` (en `secretos.toml`) o, si no
+la defines, una al azar que se muestra una sola vez en la consola. Desde
+**Usuarios** esa cuenta crea las demás y les asigna su rol y sus carreras.
 
 Para pruebas locales existe `python -m nucleo.auth --prueba`, que crea cuentas
 de prueba con contraseña conocida. **No lo uses en un servidor real.**
@@ -79,10 +79,12 @@ de prueba con contraseña conocida. **No lo uses en un servidor real.**
 
 | Rol | Gestiona |
 |---|---|
-| Administrador | Facultades y carreras, todos los usuarios, configuración del sistema, registro de actividad |
-| Coordinación | En sus carreras: documentos generales, cursos, asignación de docentes, estudiantes y docentes, panel de análisis de consultas |
-| Docente | Documentos y análisis de consultas de los cursos que tiene asignados |
+| Coordinación | En sus carreras: documentos generales, cursos, asignación de docentes y panel de estadísticas. Además administra el sistema: carreras, todos los usuarios, configuración y registro de actividad |
+| Docente | Documentos y estadísticas de los cursos que tiene asignados |
 | Estudiante | Chat con historial, solo en sus carreras |
+
+Son tres roles: no hay un administrador aparte. Si una base anterior lo tenía, al
+arrancar se hace un respaldo y esas cuentas pasan a coordinación.
 
 Los permisos se validan en la API (rol, carrera, curso y dueño de la
 conversación); la interfaz solo oculta lo que cada rol no usa.
