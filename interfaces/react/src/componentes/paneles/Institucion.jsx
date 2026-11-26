@@ -5,11 +5,12 @@ import { nombre, plural } from "../../formato";
 import { Encabezado, Tarjeta, Insignia, Vacio, PanelFormulario } from "../ui";
 
 /**
- * Facultades y carreras (solo administrador): la estructura institucional.
- * Cada carrera muestra quien la coordina y cuantos cursos tiene. Para asignar
- * un coordinador a una carrera se edita el usuario en la seccion Usuarios.
+ * Carreras, agrupadas por facultad (solo coordinacion): la estructura
+ * institucional. Cada carrera muestra quien la coordina. Quien crea una
+ * carrera queda a cargo de ella; para sumar a otra persona se edita su
+ * cuenta en la seccion Usuarios.
  */
-export default function Institucion({ avisar, fallar }) {
+export default function Institucion({ usuario, refrescarUsuario, avisar, fallar }) {
   const [facultades, setFacultades] = useState([]);
   const [coordinadores, setCoordinadores] = useState({});  // carrera -> [nombres]
   const [cursos, setCursos] = useState({});                // carrera -> n cursos
@@ -30,7 +31,8 @@ export default function Institucion({ avisar, fallar }) {
       for (const f of fs) {
         for (const c of f.carreras) {
           coord[c] = usuarios.filter((u) => u.rol === "coordinacion" && u.carreras.includes(c)).map((u) => u.nombre);
-          nCursos[c] = (await api.cursos(c)).length;
+          // los cursos solo se consultan en las carreras que esta cuenta tiene a su cargo
+          if (usuario.carreras.includes(c)) nCursos[c] = (await api.cursos(c)).length;
         }
       }
       setCoordinadores(coord);
@@ -51,17 +53,18 @@ export default function Institucion({ avisar, fallar }) {
   async function crearCarrera() {
     try {
       await api.crearCarrera(nuevaCarrera.nombre.trim(), nuevaCarrera.facultad);
-      avisar(`Carrera "${nuevaCarrera.nombre.trim()}" creada. Asígnale un coordinador en Usuarios.`);
+      avisar(`Carrera "${nuevaCarrera.nombre.trim()}" creada. Quedó a tu cargo: ya puedes agregarle cursos y documentos.`);
       setNuevaCarrera({ ...nuevaCarrera, nombre: "" });
       setFormulario(null);
+      refrescarUsuario();
       cargar();
     } catch (e) { fallar(e.message); }
   }
 
   return (
     <>
-      <Encabezado titulo="Facultades y carreras"
-                  descripcion="La estructura institucional. Para que alguien coordine una carrera, asígnale esa carrera en Usuarios.">
+      <Encabezado titulo="Carreras"
+                  descripcion="Las carreras del sistema, agrupadas por facultad. Para que otra persona coordine una carrera, asígnasela en Usuarios.">
         {!formulario && (
           <>
             <button className="btn btn-secundario" onClick={() => setFormulario("facultad")}>
@@ -90,7 +93,7 @@ export default function Institucion({ avisar, fallar }) {
 
       {formulario === "carrera" && (
         <PanelFormulario titulo="Nueva carrera" textoEnviar="Crear carrera"
-                         descripcion="La carrera empieza sin cursos ni documentos. Su coordinación los agregará."
+                         descripcion="La carrera empieza sin cursos ni documentos y queda a tu cargo."
                          valido={Boolean(nuevaCarrera.nombre.trim() && nuevaCarrera.facultad)}
                          onCancelar={() => setFormulario(null)} onEnviar={crearCarrera}>
           <div className="rejilla-campos">
@@ -125,7 +128,9 @@ export default function Institucion({ avisar, fallar }) {
                           <div className="fila-cuerpo">
                             <div className="fila-titulo">{nombre(c)}</div>
                             <div className="fila-meta">
-                              <span>{plural(cursos[c] ?? 0, "curso")}</span>
+                              {c in cursos
+                                ? <span>{plural(cursos[c], "curso")} · a tu cargo</span>
+                                : <span>No está a tu cargo</span>}
                             </div>
                           </div>
                           {coordinadores[c]?.length

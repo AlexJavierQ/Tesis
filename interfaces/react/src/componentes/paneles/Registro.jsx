@@ -33,7 +33,7 @@ const FILTROS = [
   { valor: "configuracion", texto: "Configuración" },
 ];
 
-/** Bitacora del sistema (solo administrador): quien hizo que y cuando. */
+/** Bitacora del sistema (solo coordinacion): quien hizo que y cuando. */
 export default function Registro({ fallar }) {
   const [logs, setLogs] = useState([]);
   const [categoria, setCategoria] = useState("todas");
@@ -55,7 +55,7 @@ export default function Registro({ fallar }) {
 
   return (
     <>
-      <Encabezado titulo="Registro de actividad"
+      <Encabezado titulo="Actividad"
                   descripcion="Quién hizo qué y cuándo: accesos, cambios de usuarios, de estructura, de documentos y de configuración.">
         <button className="btn btn-secundario" onClick={cargar}><RotateCcw size={16} />Actualizar</button>
       </Encabezado>

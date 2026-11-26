@@ -9,7 +9,7 @@ import { Encabezado, Tarjeta, Insignia, Vacio, PanelFormulario } from "../ui";
  *  - crear cursos
  *  - asignar los docentes que dictan cada curso (cada docente solo gestiona
  *    los documentos de sus cursos)
- * Las facultades y carreras las crea el administrador.
+ * Las carreras se crean en la seccion Carreras.
  */
 export default function Cursos({ usuario, avisar, fallar }) {
   const [porCarrera, setPorCarrera] = useState({});   // carrera -> {cursos, docentes, asignados}

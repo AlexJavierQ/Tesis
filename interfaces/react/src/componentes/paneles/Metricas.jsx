@@ -39,7 +39,7 @@ export default function Metricas({ usuario, carrera, fallar }) {
 
   return (
     <>
-      <Encabezado titulo="Análisis de consultas"
+      <Encabezado titulo="Estadísticas"
                   descripcion={esCoord
                     ? `Qué temas consultan los estudiantes de ${nombre(carrera)} y dónde falta respaldo documental.`
                     : "Qué temas consultan los estudiantes en tus cursos."}>

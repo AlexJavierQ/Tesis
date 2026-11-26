@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api";
 import { fecha, nombre, plural } from "../../formato";
-import { Encabezado, Tarjeta, Insignia, Vacio } from "../ui";
+import { Encabezado, Tarjeta, Insignia, Vacio, useDialogo } from "../ui";
 
 /**
  * Documentos que usa el asistente, organizados por carrera.
@@ -17,6 +17,7 @@ import { Encabezado, Tarjeta, Insignia, Vacio } from "../ui";
  */
 export default function Documentos({ usuario, avisar, fallar }) {
   const esCoord = usuario.rol === "coordinacion";
+  const dialogo = useDialogo();
   const [grupos, setGrupos] = useState([]);       // [{carrera, ambitos: [{carrera, curso}]}]
   const [ambito, setAmbito] = useState(null);     // {carrera, curso|null}
   const [docs, setDocs] = useState([]);
@@ -75,7 +76,11 @@ export default function Documentos({ usuario, avisar, fallar }) {
   }
 
   async function eliminar(d) {
-    if (!confirm(`¿Eliminar "${d.nombre}" con todas sus versiones? No se puede deshacer.`)) return;
+    if (!await dialogo.confirmar({
+      titulo: "¿Eliminar este documento?",
+      mensaje: `Se eliminará «${d.nombre}» con todas sus versiones. No se puede deshacer.`,
+      accion: "Eliminar documento", peligro: true,
+    })) return;
     try {
       await api.borrar(d.id);
       avisar(`"${d.nombre}" eliminado.`);
@@ -94,11 +99,13 @@ export default function Documentos({ usuario, avisar, fallar }) {
   }
 
   async function editarVigencia(d) {
-    const texto = prompt(
-      `Vigencia o período de "${d.nombre}".\n` +
-      "El asistente la menciona cuando cita fechas o plazos de este documento.\n" +
-      "Ejemplo: Período abril-agosto 2024 (fechas históricas)",
-      d.vigencia);
+    const texto = await dialogo.pedirTexto({
+      titulo: "Vigencia del documento",
+      mensaje: `El asistente menciona la vigencia de «${d.nombre}» cuando cita fechas o plazos que salen de él.`,
+      etiqueta: "Vigencia o período", valor: d.vigencia || "",
+      ejemplo: "Período abril-agosto 2024 (fechas históricas)",
+      ayuda: "Déjalo vacío si no aplica.", accion: "Guardar",
+    });
     if (texto === null) return;
     try {
       await api.cambiarVigencia(d.id, texto);
@@ -119,8 +126,11 @@ export default function Documentos({ usuario, avisar, fallar }) {
   }
 
   async function restaurar(d, numero) {
-    if (!confirm(`¿Volver a la versión ${numero} de "${d.nombre}"?\n\n` +
-                 "Se creará una versión nueva con ese contenido. No se borra ninguna versión.")) return;
+    if (!await dialogo.confirmar({
+      titulo: `¿Volver a la versión ${numero}?`,
+      mensaje: `Se creará una versión nueva de «${d.nombre}» con ese contenido. No se borra ninguna versión.`,
+      accion: "Restaurar versión",
+    })) return;
     try {
       const r = await api.restaurar(d.id, numero);
       avisar(`Se restauró la versión ${numero} como versión ${r.version}.`);

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Bot, Plus, Trash2, Send, FileText, Sparkles, MessageSquare, TriangleAlert, CircleHelp,
+  Sparkles, SquarePen, Trash2, ArrowUp, FileText, TriangleAlert, GraduationCap, MessagesSquare,
 } from "lucide-react";
 import { api } from "../api";
 import { fecha } from "../formato";
-import { Insignia } from "./ui";
+import { Hoja, Insignia, Segmentado, useDialogo } from "./ui";
 
 // preguntas de ejemplo para la pantalla de bienvenida
 const SUGERENCIAS = [
@@ -15,22 +15,24 @@ const SUGERENCIAS = [
 ];
 
 // desde donde se busca la respuesta, de lo mas general a lo mas especifico
-// (posicion del deslizador -> modo que entiende el backend: rag.modo_efectivo)
+// (valor = modo que entiende el backend: rag.modo_efectivo)
 const ALCANCES = [
-  { modo: "general", texto: "Reglamento general", ayuda: "Solo los reglamentos de tu carrera." },
-  { modo: "ambos", texto: "General + curso", ayuda: "Ambos; la respuesta separa lo general de lo del curso." },
-  { modo: "curso", texto: "Solo el curso", ayuda: "Solo el material del curso elegido." },
+  { valor: "general", texto: "Reglamento general", ayuda: "Busca solo en los reglamentos de tu carrera." },
+  { valor: "ambos", texto: "General y curso", ayuda: "Busca en ambos; la respuesta separa lo general de lo del curso." },
+  { valor: "curso", texto: "Solo el curso", ayuda: "Busca solo en el material del curso elegido." },
 ];
 
 /**
  * Chat con HISTORIAL persistente.
- *  - columna izquierda: "Mis conversaciones" + boton de nueva.
- *  - derecha: arriba se elige desde donde responder; en el centro los mensajes.
+ *  - columna izquierda: "Conversaciones" + boton de nueva.
+ *  - derecha: los mensajes y, flotando abajo, la caja para preguntar con el
+ *    alcance de la busqueda.
  * Cada pregunta se guarda en la conversacion activa (en la BD).
  */
-export default function Chat({ carrera }) {
+export default function Chat({ carrera, fallar }) {
+  const dialogo = useDialogo();
   const [cursos, setCursos] = useState([]);
-  const [nivel, setNivel] = useState(0);            // posicion del deslizador (ALCANCES)
+  const [modo, setModo] = useState("general");      // alcance de la busqueda (ALCANCES)
   const [curso, setCurso] = useState("");
   const [pregunta, setPregunta] = useState("");
   const [mensajes, setMensajes] = useState([]);     // mensajes visibles
@@ -87,8 +89,11 @@ export default function Chat({ carrera }) {
 
   useEffect(() => { recargarConversaciones(); }, []);
 
-  // baja automaticamente al ultimo mensaje
-  useEffect(() => { finHilo.current?.scrollIntoView({ behavior: "smooth" }); }, [mensajes, esperando]);
+  // baja automaticamente al ultimo mensaje (sin animacion si el sistema pide reducir movimiento)
+  useEffect(() => {
+    const suave = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    finHilo.current?.scrollIntoView({ behavior: suave ? "smooth" : "auto", block: "end" });
+  }, [mensajes, esperando]);
 
   async function recargarConversaciones() {
     try { setConversaciones(await api.conversaciones.listar()); }
@@ -106,17 +111,21 @@ export default function Chat({ carrera }) {
       const msgs = await api.conversaciones.ver(id);
       setConvActual(id);
       setMensajes(msgs.map((m) => ({ rol: m.rol, texto: m.texto, citas: m.citas })));
-    } catch (e) { alert("No se pudo abrir la conversación: " + e.message); }
+    } catch (e) { fallar("No se pudo abrir la conversación: " + e.message); }
   }
 
-  async function borrarConversacion(id, e) {
-    e.stopPropagation();
-    if (!confirm("¿Borrar esta conversación?")) return;
+  async function borrarConversacion(co) {
+    const ok = await dialogo.confirmar({
+      titulo: "¿Borrar esta conversación?",
+      mensaje: `Se borrará «${co.titulo}» con todos sus mensajes. No se puede deshacer.`,
+      accion: "Borrar", peligro: true,
+    });
+    if (!ok) return;
     try {
-      await api.conversaciones.borrar(id);
-      if (id === convActual) nuevaConversacion();
+      await api.conversaciones.borrar(co.id);
+      if (co.id === convActual) nuevaConversacion();
       recargarConversaciones();
-    } catch (err) { alert(err.message); }
+    } catch (err) { fallar(err.message); }
   }
 
   async function enviar(texto) {
@@ -136,7 +145,6 @@ export default function Chat({ carrera }) {
     setMensajes((m) => [...m, { rol: "user", texto: q }]);
     setEsperando(true);
     try {
-      const { modo } = ALCANCES[nivel];
       const usaCurso = modo !== "general";
       const r = await api.preguntar(q, carrera, usaCurso ? curso : null, modo, convId);
       setMensajes((m) => [...m, {
@@ -147,25 +155,31 @@ export default function Chat({ carrera }) {
       }]);
       recargarConversaciones();
     } catch (err) {
-      setMensajes((m) => [...m, { rol: "bot", error: true, texto: "No se pudo contactar al servidor: " + err.message }]);
+      setMensajes((m) => [...m, { rol: "bot", error: true, texto: "No se pudo obtener la respuesta: " + err.message }]);
     } finally {
       setEsperando(false);
     }
   }
 
-  const alcance = ALCANCES[nivel];
   const sinCursos = cursos.length === 0;
+  const alcance = ALCANCES.find((a) => a.valor === (sinCursos ? "general" : modo));
 
   return (
     <div className="chat-layout">
       {/* ---- columna de conversaciones ---- */}
       <aside className="conversaciones">
-        <button className="btn btn-primario" onClick={nuevaConversacion}>
-          <Plus size={18} />Nueva conversación
-        </button>
-        <h3>Mis conversaciones</h3>
+        <div className="conversaciones-cabecera">
+          <h2>Conversaciones</h2>
+          <button className="btn btn-secundario btn-icono" onClick={nuevaConversacion}
+                  title="Nueva conversación" aria-label="Nueva conversación">
+            <SquarePen size={17} />
+          </button>
+        </div>
         {conversaciones.length === 0
-          ? <p className="vacio">Aún no tienes conversaciones guardadas.</p>
+          ? <div className="vacio">
+              <MessagesSquare size={30} strokeWidth={1.5} />
+              <span>Tus conversaciones se guardan aquí para que puedas retomarlas.</span>
+            </div>
           : <ul className="lista-conversaciones">
               {conversaciones.map((co) => (
                 <li key={co.id} className={"conversacion" + (co.id === convActual ? " activa" : "")}>
@@ -176,7 +190,7 @@ export default function Chat({ carrera }) {
                   </button>
                   <button className="btn btn-fantasma btn-icono" title="Borrar conversación"
                           aria-label={`Borrar la conversación «${co.titulo}»`}
-                          onClick={(e) => borrarConversacion(co.id, e)}>
+                          onClick={() => borrarConversacion(co)}>
                     <Trash2 size={15} />
                   </button>
                 </li>
@@ -190,15 +204,13 @@ export default function Chat({ carrera }) {
           <div className="hilo-interior">
             {mensajes.length === 0 && (
               <div className="bienvenida">
-                <div className="marca-logo"><MessageSquare size={26} /></div>
-                <h2>¿En qué te ayudo con tus prácticas?</h2>
-                <p>Respondo con los reglamentos y documentos oficiales, y te indico de qué
+                <div className="marca-logo"><GraduationCap size={28} /></div>
+                <h1>¿En qué te ayudo con tus prácticas?</h1>
+                <p>Respondo solo con los reglamentos y documentos oficiales, y te muestro de qué
                   archivo y página sale cada dato.</p>
                 <div className="sugerencias">
                   {SUGERENCIAS.map((s) => (
-                    <button key={s} className="sugerencia" onClick={() => enviar(s)}>
-                      <CircleHelp size={17} />{s}
-                    </button>
+                    <button key={s} className="sugerencia" onClick={() => enviar(s)}>{s}</button>
                   ))}
                 </div>
               </div>
@@ -212,7 +224,7 @@ export default function Chat({ carrera }) {
               ) : (
                 <div key={i} className={"mensaje mensaje-bot"
                   + (m.error ? " error" : m.conRespaldo === false ? " sin-respaldo" : "")}>
-                  <div className="avatar-bot"><Bot size={18} /></div>
+                  <div className="avatar-bot" aria-hidden="true"><Sparkles size={16} /></div>
                   <div className="burbuja">
                     {m.interpretada && (
                       <div className="interpretada">
@@ -237,11 +249,12 @@ export default function Chat({ carrera }) {
                         <div className="citas-titulo">Fuentes</div>
                         <div className="citas-lista">
                           {m.citas.map((c, j) => (
-                            <button key={j} type="button" className="cita cita-boton"
-                                    title={c.seccion || "Abrir fuente documental"}
+                            <button key={j} type="button" className="cita"
+                                    title={abrible(c) ? "Abrir la página que respalda la respuesta" : "Esta fuente ya no está disponible"}
                                     onClick={() => abrirFuente(c)} disabled={!abrible(c)}>
-                              <FileText size={14} />{c.fuente}, pág. {c.pagina}
-                              {c.version && <small>versión {c.version}</small>}
+                              <FileText size={14} />
+                              <span>{c.fuente}</span>
+                              <small>pág. {c.pagina}{c.version ? ` · v${c.version}` : ""}</small>
                             </button>
                           ))}
                         </div>
@@ -253,75 +266,57 @@ export default function Chat({ carrera }) {
 
             {esperando && (
               <div className="mensaje mensaje-bot">
-                <div className="avatar-bot"><Bot size={18} /></div>
-                <div className="burbuja cargando"><span className="escribiendo"><i /><i /><i /></span></div>
+                <div className="avatar-bot" aria-hidden="true"><Sparkles size={16} /></div>
+                <div className="burbuja cargando" role="status" aria-label="Buscando en los documentos">
+                  <span className="escribiendo"><i /><i /><i /></span>
+                </div>
               </div>
             )}
-            <div ref={finHilo} />
+            <div ref={finHilo} className="fin-hilo" />
           </div>
         </div>
 
+        {/* la caja flota sobre el hilo: los mensajes pasan por debajo */}
         <div className="entrada">
           <form className="compositor" onSubmit={(e) => { e.preventDefault(); enviar(pregunta); }}>
-            <input value={pregunta} onChange={(e) => setPregunta(e.target.value)}
-                   placeholder="Escribe tu pregunta sobre las prácticas…" disabled={esperando}
-                   aria-label="Pregunta" />
+            <div className="compositor-linea">
+              <input value={pregunta} onChange={(e) => setPregunta(e.target.value)}
+                     placeholder="Pregunta sobre tus prácticas" disabled={esperando}
+                     aria-label="Pregunta" autoComplete="off" />
+              <button type="submit" className="btn-enviar" disabled={esperando || !pregunta.trim()}
+                      aria-label="Enviar pregunta">
+                <ArrowUp size={18} strokeWidth={2.4} />
+              </button>
+            </div>
             <div className="compositor-pie">
-              <div className="alcance">
-                <div className="alcance-texto">
-                  <span>Buscar en</span>
-                  <strong>{alcance.texto}</strong>
-                </div>
-                <div className="deslizador" style={{ "--pos": nivel / (ALCANCES.length - 1) }}
-                     title={sinCursos ? "Tu carrera aún no tiene cursos" : alcance.ayuda}>
-                  <input type="range" min={0} max={ALCANCES.length - 1} step={1}
-                         value={nivel} disabled={sinCursos}
-                         onChange={(e) => setNivel(Number(e.target.value))}
-                         aria-label="Dónde buscar la respuesta" aria-valuetext={alcance.texto} />
-                  <div className="deslizador-marcas" aria-hidden="true"><i /><i /><i /></div>
-                </div>
-              </div>
-              {alcance.modo !== "general" && (
+              <Segmentado opciones={ALCANCES} valor={alcance.valor} onChange={setModo}
+                          etiqueta="Dónde buscar la respuesta" deshabilitado={sinCursos} />
+              {alcance.valor !== "general" && (
                 <select value={curso} onChange={(e) => setCurso(e.target.value)} aria-label="Curso">
                   {cursos.map((c) => <option key={c} value={c}>{c}</option>)}
                 </select>
               )}
-              <button type="submit" className="btn btn-primario" disabled={esperando || !pregunta.trim()}
-                      aria-label="Enviar pregunta">
-                <Send size={18} />
-              </button>
               <span className="alcance-ayuda">
-                {sinCursos ? "Tu carrera aún no tiene cursos: se buscará en los reglamentos generales." : alcance.ayuda}
+                {sinCursos ? "Tu carrera aún no tiene cursos: se busca en los reglamentos generales." : alcance.ayuda}
               </span>
             </div>
           </form>
         </div>
       </section>
+
       {fuenteAbierta && (
-        <div className="visor-fuente-fondo" role="presentation">
-          <div className="visor-fuente" role="dialog" aria-modal="true" aria-label="Fuente documental">
-            <div className="visor-fuente-cabecera">
-              <div>
-                <strong>{fuenteAbierta.cita.fuente}</strong>
-                <p>Página {fuenteAbierta.cita.pagina}
-                  {fuenteAbierta.cita.version ? " · versión " + fuenteAbierta.cita.version : ""}
-                </p>
-              </div>
-              <button type="button" className="btn btn-secundario" onClick={cerrarFuente}>
-                Cerrar
-              </button>
-            </div>
-            {fuenteAbierta.cargando && <p className="visor-fuente-estado">Cargando página autorizada…</p>}
-            {fuenteAbierta.error && (
-              <p className="visor-fuente-estado" role="alert">{fuenteAbierta.error}</p>
-            )}
+        <Hoja titulo={fuenteAbierta.cita.fuente} ancho={880} textoCerrar="Listo" onCerrar={cerrarFuente}
+              subtitulo={"Página " + fuenteAbierta.cita.pagina
+                + (fuenteAbierta.cita.version ? " · versión " + fuenteAbierta.cita.version : "")}>
+          <div className="visor-fuente">
+            {fuenteAbierta.cargando && <p className="visor-fuente-estado">Abriendo la página…</p>}
+            {fuenteAbierta.error && <p className="visor-fuente-estado" role="alert">{fuenteAbierta.error}</p>}
             {fuenteAbierta.url && (
-              <img src={fuenteAbierta.url}
-                   alt={`Página ${fuenteAbierta.cita.pagina} de ${fuenteAbierta.cita.fuente}`}
-                   className="visor-fuente-imagen" />
+              <img src={fuenteAbierta.url} className="visor-fuente-imagen"
+                   alt={`Página ${fuenteAbierta.cita.pagina} de ${fuenteAbierta.cita.fuente}`} />
             )}
           </div>
-        </div>
+        </Hoja>
       )}
     </div>
   );

@@ -11,7 +11,7 @@ const ICONO_AREA = {
 };
 
 /**
- * Configuracion del sistema (solo administrador), separada por areas.
+ * Configuracion del sistema (solo coordinacion), separada por areas.
  * A la izquierda se elige el area; a la derecha se editan sus parametros.
  * La API valida tipo y rango; cada cambio queda en el Registro de actividad
  * y se aplica desde la siguiente pregunta, sin reiniciar el servidor.
@@ -47,7 +47,7 @@ export default function Configuracion({ avisar, fallar }) {
   return (
     <>
       <Encabezado titulo="Configuración"
-                  descripcion="Ajustes del asistente que antes estaban fijos en el código. La clave de acceso al modelo no se gestiona aquí: es un secreto y se guarda fuera de la base de datos." />
+                  descripcion="Ajustes del asistente que se cambian sin tocar el código. La clave de acceso al modelo no se gestiona aquí: es un secreto y se guarda fuera de la base de datos." />
 
       <div className="con-indice">
         <nav className="indice" aria-label="Áreas de configuración">

@@ -3,20 +3,20 @@ import { UserPlus, Search, KeyRound, Trash2, Users, Pencil, Check, X } from "luc
 import { api } from "../../api";
 import { NOMBRE_ROL } from "../../navegacion";
 import { nombre } from "../../formato";
-import { Encabezado, Tarjeta, Insignia, Segmentado, PanelFormulario, Vacio } from "../ui";
+import { Encabezado, Tarjeta, Insignia, Segmentado, PanelFormulario, Vacio, useDialogo } from "../ui";
+
+// los tres roles del sistema
+const ROLES = ["estudiante", "docente", "coordinacion"];
 
 /**
- * Gestion de usuarios.
- *  - administrador: todos los usuarios, cualquier rol y carrera (asi asigna
- *    a cada coordinador sus carreras).
- *  - coordinacion: solo estudiantes y docentes de SUS carreras.
+ * Gestion de usuarios (solo coordinacion, que administra el sistema): todas
+ * las cuentas, con su rol y sus carreras. Las carreras de una coordinacion
+ * son las que tiene a su cargo.
  * (La API aplica las mismas reglas; aqui solo se muestran las opciones validas.)
  */
 export default function Usuarios({ usuario, carrera, avisar, fallar }) {
-  const esAdmin = usuario.rol === "administrador";
-  const rolesPermitidos = esAdmin
-    ? ["estudiante", "docente", "coordinacion", "administrador"]
-    : ["estudiante", "docente"];
+  const dialogo = useDialogo();
+  const rolesPermitidos = ROLES;
 
   const [usuarios, setUsuarios] = useState([]);
   const [carrerasPosibles, setCarrerasPosibles] = useState([]);
@@ -28,8 +28,7 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
 
   useEffect(() => {
     cargar();
-    if (esAdmin) api.carreras().then(setCarrerasPosibles).catch(() => {});
-    else setCarrerasPosibles(usuario.carreras);
+    api.carreras().then(setCarrerasPosibles).catch(() => setCarrerasPosibles(usuario.carreras));
   }, []);
 
   async function cargar() {
@@ -47,21 +46,36 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
     } catch (e) { fallar(e.message); return false; }
   }
 
-  function cambiarRol(u, rol) {
-    if (u.rol === rol || !confirm(`¿Cambiar el rol de ${u.nombre} a ${NOMBRE_ROL[rol]}?`)) return;
-    hacer(() => api.usuarios.actualizar(u.usuario, { rol }), `Rol de ${u.nombre} actualizado.`);
+  async function cambiarRol(u, rol) {
+    if (u.rol === rol) return;
+    const ok = await dialogo.confirmar({
+      titulo: `¿Cambiar el rol de ${u.nombre}?`,
+      mensaje: `Pasará de ${NOMBRE_ROL[u.rol]} a ${NOMBRE_ROL[rol]} y verá las funciones de ese rol`
+        + (u.rol === "docente" ? ". Dejará de tener cursos asignados." : "."),
+      accion: "Cambiar rol",
+    });
+    if (ok) hacer(() => api.usuarios.actualizar(u.usuario, { rol }), `Rol de ${u.nombre} actualizado.`);
   }
 
-  function cambiarPassword(u) {
-    const p = prompt(`Nueva contraseña para ${u.nombre} (mínimo 6 caracteres):`);
-    if (!p || !p.trim()) return;
+  async function cambiarPassword(u) {
+    const p = await dialogo.pedirTexto({
+      titulo: `Nueva contraseña para ${u.nombre}`,
+      etiqueta: "Contraseña", tipo: "password", minimo: 6,
+      ayuda: "Mínimo 6 caracteres. Sus sesiones abiertas se cerrarán.",
+      accion: "Cambiar contraseña",
+    });
+    if (!p) return;
     hacer(() => api.usuarios.actualizar(u.usuario, { nuevo_password: p }),
           `Contraseña de ${u.nombre} cambiada. Sus sesiones abiertas se cerraron.`);
   }
 
-  function borrar(u) {
-    if (!confirm(`¿Eliminar a ${u.nombre}? Se borran también sus conversaciones. No se puede deshacer.`)) return;
-    hacer(() => api.usuarios.borrar(u.usuario), `${u.nombre} eliminado.`);
+  async function borrar(u) {
+    const ok = await dialogo.confirmar({
+      titulo: `¿Eliminar a ${u.nombre}?`,
+      mensaje: "Se borran también sus conversaciones. No se puede deshacer.",
+      accion: "Eliminar usuario", peligro: true,
+    });
+    if (ok) hacer(() => api.usuarios.borrar(u.usuario), `${u.nombre} eliminado.`);
   }
 
   async function guardarCarreras(u) {
@@ -81,9 +95,7 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
   return (
     <>
       <Encabezado titulo="Usuarios"
-                  descripcion={esAdmin
-                    ? "Todas las cuentas de la plataforma. Las carreras de un coordinador son las que coordina."
-                    : "Estudiantes y docentes de tus carreras."}>
+                  descripcion="Todas las cuentas del sistema. Las carreras de una coordinación son las que tiene a su cargo.">
         {!creando && (
           <button className="btn btn-primario" onClick={() => setCreando(true)}>
             <UserPlus size={18} />Nuevo usuario
@@ -120,7 +132,6 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
                 <tbody>
                   {visibles.map((u) => {
                     const soyYo = u.usuario === usuario.usuario;
-                    const puedeCarreras = u.rol !== "administrador";
                     return (
                       <Fragment key={u.usuario}>
                       <tr>
@@ -132,8 +143,7 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
                         <td>
                           <select value={u.rol} disabled={soyYo} aria-label={`Rol de ${u.nombre}`}
                                   onChange={(e) => cambiarRol(u, e.target.value)}>
-                            {(rolesPermitidos.includes(u.rol) ? rolesPermitidos : [u.rol]).map((r) =>
-                              <option key={r} value={r}>{NOMBRE_ROL[r]}</option>)}
+                            {rolesPermitidos.map((r) => <option key={r} value={r}>{NOMBRE_ROL[r]}</option>)}
                           </select>
                         </td>
                         <td>
@@ -141,7 +151,7 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
                             {u.carreras.length
                               ? u.carreras.map((c) => <Insignia key={c}>{nombre(c)}</Insignia>)
                               : <span className="secundario">Ninguna</span>}
-                            {puedeCarreras && editando !== u.usuario && (
+                            {editando !== u.usuario && (
                               <button className="btn btn-fantasma btn-icono" title="Editar carreras"
                                       aria-label={`Editar carreras de ${u.nombre}`}
                                       onClick={() => { setEditando(u.usuario); setBorrador(u.carreras); }}>
@@ -216,9 +226,8 @@ function NuevoUsuario({ roles, carreras, carreraInicial, onCerrar, onCrear }) {
     rol: "estudiante", carreras: carreraInicial ? [carreraInicial] : [],
   });
   const cambiar = (campo) => (e) => setD({ ...d, [campo]: e.target.value });
-  const necesitaCarrera = d.rol !== "administrador";
   const valido = Boolean(d.usuario.trim() && d.nombre.trim() && d.correo.trim()
-    && d.password.length >= 6 && (!necesitaCarrera || d.carreras.length > 0));
+    && d.password.length >= 6 && d.carreras.length > 0);
 
   function marcar(c) {
     setD({ ...d, carreras: d.carreras.includes(c) ? d.carreras.filter((x) => x !== c) : [...d.carreras, c] });
@@ -254,9 +263,7 @@ function NuevoUsuario({ roles, carreras, carreraInicial, onCerrar, onCrear }) {
             </label>
           ))}
         </div>
-        <small>{necesitaCarrera
-          ? "Elige al menos una. Para coordinación, son las carreras que coordinará."
-          : "El administrador no necesita carreras."}</small>
+        <small>Elige al menos una. Para coordinación, son las carreras que tendrá a su cargo.</small>
       </div>
     </PanelFormulario>
   );

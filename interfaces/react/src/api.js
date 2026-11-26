@@ -136,7 +136,7 @@ export const api = {
       body: JSON.stringify({ vigencia }),
     }),
 
-  // solo administrador: bitacora y configuracion del sistema
+  // solo coordinacion: bitacora y configuracion del sistema
   logs: () => pedir("/logs"),
   parametros: () => pedir("/parametros"),
   cambiarParametro: (clave, valor) =>
@@ -174,7 +174,7 @@ export const api = {
     return await res.blob();
   },
 
-  // ---------- gestion de usuarios (solo coord) ----------
+  // ---------- gestion de usuarios (solo coordinacion) ----------
   usuarios: {
     listar: () => pedir("/usuarios"),
     crear: (u) =>
