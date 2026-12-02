@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Sparkles, SquarePen, Trash2, ArrowUp, FileText, TriangleAlert, GraduationCap, MessagesSquare,
 } from "lucide-react";
@@ -30,12 +31,14 @@ function Texto({ children }) {
 
 /**
  * Chat con HISTORIAL persistente.
- *  - columna izquierda: "Conversaciones" + boton de nueva.
- *  - derecha: los mensajes y, flotando abajo, la caja para preguntar con el
- *    alcance de la busqueda.
+ *  - "Conversaciones" + boton de nueva: van en la barra lateral de la app
+ *    (prop `lateral`: el elemento donde dibujarlas) para que haya una sola
+ *    barra; sin esa prop, quedan en una columna propia a la izquierda.
+ *  - los mensajes y, flotando abajo, la caja para preguntar con el alcance
+ *    de la busqueda.
  * Cada pregunta se guarda en la conversacion activa (en la BD).
  */
-export default function Chat({ carrera, fallar }) {
+export default function Chat({ carrera, fallar, lateral }) {
   const dialogo = useDialogo();
   const [cursos, setCursos] = useState([]);
   const [modo, setModo] = useState("general");      // alcance de la busqueda (ALCANCES)
@@ -170,10 +173,10 @@ export default function Chat({ carrera, fallar }) {
   const sinCursos = cursos.length === 0;
   const alcance = ALCANCES.find((a) => a.valor === (sinCursos ? "general" : modo));
 
-  return (
-    <div className="chat-layout">
-      {/* ---- columna de conversaciones ---- */}
-      <aside className="conversaciones">
+  const enLateral = lateral !== undefined;      // null = la barra aun no esta lista
+
+  const columna = (
+      <aside className="conversaciones" aria-label="Conversaciones">
         <div className="conversaciones-cabecera">
           <h2>Conversaciones</h2>
           <button className="btn btn-secundario btn-icono" onClick={nuevaConversacion}
@@ -203,6 +206,12 @@ export default function Chat({ carrera, fallar }) {
               ))}
             </ul>}
       </aside>
+  );
+
+  return (
+    <div className={"chat-layout" + (enLateral ? " sin-columna" : "")}>
+      {/* ---- conversaciones: en la barra lateral de la app o en su propia columna ---- */}
+      {enLateral ? lateral && createPortal(columna, lateral) : columna}
 
       {/* ---- chat ---- */}
       <section className="chat">

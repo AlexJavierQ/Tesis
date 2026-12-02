@@ -3,7 +3,7 @@ import { UserPlus, Search, KeyRound, Trash2, Users, Pencil, Check, X } from "luc
 import { api } from "../../api";
 import { NOMBRE_ROL } from "../../navegacion";
 import { nombre } from "../../formato";
-import { Encabezado, Tarjeta, Insignia, Segmentado, PanelFormulario, Vacio, useDialogo } from "../ui";
+import { Encabezado, Tarjeta, Insignia, Dato, Segmentado, PanelFormulario, Vacio, useDialogo } from "../ui";
 
 // los tres roles del sistema
 const ROLES = ["estudiante", "docente", "coordinacion"];
@@ -137,8 +137,10 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
                       <tr>
                         <td>
                           <strong>{u.nombre}</strong>{soyYo && <> <Insignia tipo="primario">Tú</Insignia></>}
-                          <div className="secundario">{u.correo}</div>
-                          <div className="secundario">Usuario: {u.usuario}</div>
+                          <div className="datos">
+                            <Dato titulo="Correo">{u.correo}</Dato>
+                            <Dato titulo="Usuario" tipo="azul">{u.usuario}</Dato>
+                          </div>
                         </td>
                         <td>
                           <select value={u.rol} disabled={soyYo} aria-label={`Rol de ${u.nombre}`}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Search, Cpu, Brain, MessageSquare, Lock, ChartColumn, Save, Undo2, Info } from "lucide-react";
 import { api } from "../../api";
-import { Encabezado, Tarjeta } from "../ui";
+import { Encabezado, Tarjeta, Dato } from "../ui";
 import { fecha } from "../../formato";
 
 // icono de cada area (las areas y sus parametros los define el backend)
@@ -73,14 +73,12 @@ export default function Configuracion({ avisar, fallar }) {
                   <div>
                     <h3>{p.etiqueta}</h3>
                     <p className="descripcion">{p.descripcion}</p>
-                    <dl>
-                      {p.tipo !== "texto" && <div><dt>Rango</dt><dd>{p.minimo} a {p.maximo}</dd></div>}
-                      {p.defecto.length <= 40 && <div><dt>Por defecto</dt><dd>{p.defecto}</dd></div>}
-                      <div>
-                        <dt>Último cambio</dt>
-                        <dd>{fecha(p.actualizado_en)}{p.actualizado_por !== "—" && `, por ${p.actualizado_por}`}</dd>
-                      </div>
-                    </dl>
+                    <div className="datos">
+                      {p.tipo !== "texto" && <Dato titulo="Rango" tipo="azul">{p.minimo} a {p.maximo}</Dato>}
+                      {p.defecto.length <= 40 && <Dato titulo="Por defecto">{p.defecto}</Dato>}
+                      <Dato titulo="Último cambio" tipo="violeta">{fecha(p.actualizado_en)}</Dato>
+                      {p.actualizado_por !== "—" && <Dato titulo="Cambiado por" tipo="violeta">{p.actualizado_por}</Dato>}
+                    </div>
                   </div>
                   <div className="parametro-control">
                     {p.opciones.length > 0

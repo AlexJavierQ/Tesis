@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Search, History } from "lucide-react";
+import { RotateCcw, Search, History, Download } from "lucide-react";
 import { api } from "../../api";
 import { Encabezado, Tarjeta, Insignia, Segmentado, Vacio } from "../ui";
-import { fecha } from "../../formato";
+import { fecha, diaISO } from "../../formato";
 
 // cada accion de la bitacora: texto legible, categoria y color de la insignia
 const ACCIONES = {
@@ -33,11 +33,31 @@ const FILTROS = [
   { valor: "configuracion", texto: "Configuración" },
 ];
 
+// cuantos registros se piden para exportar (el maximo que entrega la API)
+const MAXIMO_EXPORTAR = 1000;
+
+/**
+ * Arma el texto de un CSV que Excel abre bien:
+ *  - separador segun la configuracion regional (donde el decimal es coma, Excel espera ";")
+ *  - comillas en cada celda y las internas duplicadas
+ *  - una celda que empieza con = + - @ se guarda como texto (no como formula)
+ */
+function aCSV(filas) {
+  const separador = (1.1).toLocaleString().includes(",") ? ";" : ",";
+  const celda = (v) => {
+    let t = String(v ?? "");
+    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return '"' + t.replace(/"/g, '""') + '"';
+  };
+  return filas.map((f) => f.map(celda).join(separador)).join("\r\n");
+}
+
 /** Bitacora del sistema (solo coordinacion): quien hizo que y cuando. */
-export default function Registro({ fallar }) {
+export default function Registro({ avisar, fallar }) {
   const [logs, setLogs] = useState([]);
   const [categoria, setCategoria] = useState("todas");
   const [busqueda, setBusqueda] = useState("");
+  const [exportando, setExportando] = useState(false);
 
   useEffect(() => { cargar(); }, []);
 
@@ -47,17 +67,49 @@ export default function Registro({ fallar }) {
   }
 
   const texto = busqueda.trim().toLowerCase();
-  const visibles = logs.filter((l) => {
+  const coincide = (l) => {
     const cat = ACCIONES[l.accion]?.[1];
     return (categoria === "todas" || cat === categoria)
       && (!texto || `${l.usuario} ${l.detalle}`.toLowerCase().includes(texto));
-  });
+  };
+  const visibles = logs.filter(coincide);
+
+  // descarga la actividad (con la busqueda y el filtro que esten puestos) como archivo CSV
+  async function exportar() {
+    setExportando(true);
+    try {
+      const filas = (await api.logs(MAXIMO_EXPORTAR)).filter(coincide);
+      if (filas.length === 0) { fallar("No hay actividad que exportar con ese filtro."); return; }
+      const csv = aCSV([
+        ["Fecha", "Usuario", "Acción", "Categoría", "Detalle"],
+        ...filas.map((l) => {
+          const [accion, cat] = ACCIONES[l.accion] || [l.accion, ""];
+          return [l.fecha, l.usuario, accion, FILTROS.find((f) => f.valor === cat)?.texto || "", l.detalle];
+        }),
+      ]);
+      // el BOM (\uFEFF) hace que Excel lea bien las tildes
+      const url = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+      const enlace = document.createElement("a");
+      enlace.href = url;
+      enlace.download = `actividad_${diaISO(new Date())}.csv`;
+      document.body.appendChild(enlace);
+      enlace.click();
+      enlace.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      avisar(`Se exportaron ${filas.length} ${filas.length === 1 ? "registro" : "registros"} a ${enlace.download}.`);
+    } catch (e) { fallar(e.message); }
+    finally { setExportando(false); }
+  }
 
   return (
     <>
       <Encabezado titulo="Actividad"
                   descripcion="Quién hizo qué y cuándo: accesos, cambios de usuarios, de estructura, de documentos y de configuración.">
         <button className="btn btn-secundario" onClick={cargar}><RotateCcw size={16} />Actualizar</button>
+        <button className="btn btn-primario" onClick={exportar} disabled={exportando}
+                title="Descarga la actividad, con la búsqueda y el filtro actuales, en un archivo CSV">
+          <Download size={16} />{exportando ? "Exportando…" : "Exportar CSV"}
+        </button>
       </Encabezado>
 
       <Tarjeta>

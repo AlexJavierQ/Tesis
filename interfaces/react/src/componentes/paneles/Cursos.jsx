@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { BookOpen, Plus, UserPlus, Check, X } from "lucide-react";
 import { api } from "../../api";
-import { nombre, plural } from "../../formato";
-import { Encabezado, Tarjeta, Insignia, Vacio, PanelFormulario } from "../ui";
+import { nombre } from "../../formato";
+import { Encabezado, Tarjeta, Insignia, Dato, Vacio, PanelFormulario } from "../ui";
 
 /**
  * Cursos y docentes (solo coordinacion), por cada carrera que coordina:
@@ -118,7 +118,8 @@ export default function Cursos({ usuario, avisar, fallar }) {
           const datos = porCarrera[c];
           if (!datos) return null;
           return (
-            <Tarjeta key={c} titulo={nombre(c)} descripcion={plural(datos.cursos.length, "curso")}>
+            <Tarjeta key={c} titulo={nombre(c)}
+                     descripcion={<Dato titulo="Cursos" tipo="azul">{datos.cursos.length}</Dato>}>
               {datos.cursos.length === 0
                 ? <Vacio icono={BookOpen} titulo="Esta carrera aún no tiene cursos">
                     Usa «Nuevo curso» para crear el primero.
@@ -136,7 +137,8 @@ export default function Cursos({ usuario, avisar, fallar }) {
                               <div className="fila-titulo">{cu}</div>
                               <div className="fila-meta">
                                 {equipo.length
-                                  ? equipo.map((u) => <Insignia key={u}>{nombreDe(u)}</Insignia>)
+                                  ? <Dato titulo={equipo.length === 1 ? "Docente" : "Docentes"} tipo="verde"
+                                          valores={equipo.map(nombreDe)} />
                                   : <Insignia tipo="aviso">Sin docentes asignados</Insignia>}
                               </div>
                             </div>

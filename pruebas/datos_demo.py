@@ -11,9 +11,11 @@ Que crea (nada de esto son datos reales ni resultados de evaluacion):
     (docente2), para mostrar que un docente no gestiona cursos ajenos.
   - Una segunda carrera ("electronica") con su coordinacion (coord2) y un
     estudiante (estudiante2), para mostrar que nadie ve carreras ajenas.
-  - Eventos de analitica marcados con origen 'sintetico' (el panel avisa que
-    lo son). Salen de preguntas inventadas en este archivo: la pregunta solo se
-    usa para calcular su categoria y no se guarda.
+  - Eventos de analitica marcados con origen 'sintetico'. OJO: el panel ya no
+    muestra un aviso de que lo son (la API si los cuenta en `sinteticas`), asi
+    que no deben presentarse como consultas reales; se retiran con --quitar.
+    Salen de preguntas inventadas en este archivo: la pregunta solo se usa
+    para calcular su categoria y no se guarda.
 
 Todas las cuentas usan la contrasena demo2026. No lo ejecutes en un servidor real.
 """

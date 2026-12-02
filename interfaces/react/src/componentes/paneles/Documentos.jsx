@@ -4,8 +4,8 @@ import {
   CalendarRange, Pencil,
 } from "lucide-react";
 import { api } from "../../api";
-import { fecha, nombre, plural } from "../../formato";
-import { Encabezado, Tarjeta, Insignia, Vacio, useDialogo } from "../ui";
+import { fecha, nombre } from "../../formato";
+import { Encabezado, Tarjeta, Insignia, Dato, Vacio, useDialogo } from "../ui";
 
 /**
  * Documentos que usa el asistente, organizados por carrera.
@@ -183,9 +183,9 @@ export default function Documentos({ usuario, avisar, fallar }) {
                   <div className="fila-cuerpo">
                     <div className="fila-titulo" title={d.nombre}>{d.nombre}</div>
                     <div className="fila-meta">
-                      <span>Versión {d.version}</span>
-                      <span>{plural(d.fragmentos, "fragmento")}</span>
-                      <span>Actualizado el {fecha(d.subido_en)}</span>
+                      <Dato titulo="Versión" tipo="azul">{d.version}</Dato>
+                      <Dato titulo="Fragmentos">{d.fragmentos}</Dato>
+                      <Dato titulo="Actualizado">{fecha(d.subido_en)}</Dato>
                     </div>
                   </div>
                   {d.activo ? <Insignia tipo="exito">Activo</Insignia> : <Insignia>Desactivado</Insignia>}
@@ -205,8 +205,9 @@ export default function Documentos({ usuario, avisar, fallar }) {
                 </div>
 
                 <div className="vigencia">
-                  <CalendarRange size={15} />
-                  <span><b>Vigencia:</b> {d.vigencia || "sin indicar"}</span>
+                  <Dato titulo={<><CalendarRange size={13} />Vigencia</>} tipo={d.vigencia ? "verde" : "naranja"}>
+                    {d.vigencia || "Sin indicar"}
+                  </Dato>
                   <button className="btn btn-fantasma btn-chico" onClick={() => editarVigencia(d)}
                           aria-label={`Editar la vigencia de ${d.nombre}`}>
                     <Pencil size={13} />Editar
@@ -221,9 +222,9 @@ export default function Documentos({ usuario, avisar, fallar }) {
                           <div className="fila-cuerpo">
                             <div className="fila-titulo">Versión {v.numero}</div>
                             <div className="fila-meta">
-                              <span>{fecha(v.subido_en)}</span>
-                              <span>Subida por {v.subido_por}</span>
-                              {v.restaurada_de && <span>Copia de la versión {v.restaurada_de}</span>}
+                              <Dato titulo="Fecha">{fecha(v.subido_en)}</Dato>
+                              <Dato titulo="Subida por" tipo="violeta">{v.subido_por}</Dato>
+                              {v.restaurada_de && <Dato titulo="Copia de" tipo="naranja">Versión {v.restaurada_de}</Dato>}
                             </div>
                           </div>
                           {v.numero === d.version

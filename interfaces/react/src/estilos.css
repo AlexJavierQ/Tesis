@@ -194,6 +194,8 @@ input[type="checkbox"] {
   content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px; pointer-events: none;
   background: linear-gradient(to bottom, rgba(245, 245, 247, .7), rgba(245, 245, 247, 0));
 }
+.encabezado > div:first-child { min-width: 0; }
+.encabezado .fila-acciones { flex-wrap: nowrap; flex-shrink: 0; }
 .encabezado h1 { font-size: 1.75rem; font-weight: 700; letter-spacing: -.022em; line-height: 1.14; }
 .encabezado p { color: var(--texto-2); margin-top: 5px; max-width: 72ch; font-size: .9375rem; }
 
@@ -240,6 +242,29 @@ input[type="checkbox"] {
 .insignia-peligro { background: var(--peligro-suave); color: var(--peligro); }
 .insignia-aviso { background: var(--aviso-suave); color: var(--aviso); }
 
+/* dato con titulo: recuadro de color suave, el titulo resaltado y el valor al lado
+   (si hay varios valores, cada uno en su casilla) */
+.dato {
+  --d-fondo: #f1f1f4; --d-titulo: #e2e2e7; --d-tinta: #48484d;
+  display: inline-flex; align-items: stretch; flex-wrap: wrap; max-width: 100%;
+  border-radius: 8px; overflow: hidden;
+  background: var(--d-fondo); color: var(--texto);
+  font-size: .75rem; font-weight: 500; line-height: 1.5; letter-spacing: .002em;
+}
+.dato > b {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: .2rem .5rem; background: var(--d-titulo); color: var(--d-tinta);
+  font-weight: 650; white-space: nowrap;
+}
+.dato > span { padding: .2rem .55rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.dato > span + span { box-shadow: inset 1px 0 0 var(--d-titulo); }
+.dato-azul { --d-fondo: #e9f2fc; --d-titulo: #d0e3f9; --d-tinta: #0a4f99; }
+.dato-verde { --d-fondo: #e7f6eb; --d-titulo: #cbecd4; --d-tinta: #17643a; }
+.dato-naranja { --d-fondo: #fdf2e1; --d-titulo: #f9e0ba; --d-tinta: #7a4a00; }
+.dato-violeta { --d-fondo: #f0edfc; --d-titulo: #ddd7f7; --d-tinta: #4a3bb0; }
+.datos { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tarjeta-cabecera p:has(> .dato) { margin-top: 7px; }
+
 /* control segmentado: elegir una opcion entre pocas */
 .segmentado {
   display: inline-flex; padding: 2px; flex-wrap: wrap;
@@ -272,7 +297,8 @@ input[type="checkbox"] {
 }
 .fila-cuerpo { flex: 1; min-width: 0; }
 .fila-titulo { font-weight: 600; letter-spacing: -.006em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fila-meta { color: var(--texto-3); font-size: .8125rem; margin-top: 2px; display: flex; gap: 5px 12px; flex-wrap: wrap; align-items: center; }
+.fila-meta { color: var(--texto-3); font-size: .8125rem; margin-top: 5px; display: flex; gap: 6px 8px; flex-wrap: wrap; align-items: center; }
+.fila > .dato { flex-shrink: 1; min-width: 0; justify-content: flex-end; }
 .fila-acciones-derecha { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .fila.apagada .fila-titulo, .fila.apagada .fila-icono { opacity: .5; }
 .subpanel {
@@ -303,6 +329,19 @@ input[type="checkbox"] {
 .buscador svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--texto-3); pointer-events: none; }
 .buscador input { padding-left: 2.2rem; background: var(--relleno-2); border-color: transparent; }
 .buscador input:focus { background: var(--superficie); }
+
+/* barra de filtros (estadisticas): cada filtro con su titulo encima */
+.filtros {
+  display: flex; align-items: flex-end; gap: 14px 16px; flex-wrap: wrap;
+  background: var(--superficie); border: 1px solid var(--borde); border-radius: var(--radio-grande);
+  box-shadow: var(--sombra-1); padding: 14px 18px 16px; margin: 0 0 20px;
+}
+.filtros .campo { min-width: 0; }
+.filtros-fechas { display: flex; gap: 12px; min-width: 0; }
+.filtros select { width: 13.5rem; }
+.filtros input[type="date"] { width: 10.25rem; font-variant-numeric: tabular-nums; }
+.filtros .segmentado { height: 2.5rem; align-items: stretch; flex-wrap: nowrap; }
+.filtros-error { flex-basis: 100%; color: var(--peligro); font-size: .8125rem; font-weight: 500; }
 
 /* estado vacio */
 .vacio {
@@ -454,6 +493,12 @@ input[type="checkbox"] {
 .nav-item.activo { background: var(--relleno); font-weight: 600; }
 .nav-item.activo svg { color: var(--primario); }
 
+/* cuando el rol solo tiene el chat, la barra lateral lleva sus conversaciones */
+.lateral-hueco { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.lateral .conversaciones { flex: 1; background: none; border: 0; padding: 0; }
+.lateral .conversaciones-cabecera { padding: 0 2px 10px 10px; }
+.lateral .conversaciones-cabecera h2 { font-size: .75rem; font-weight: 600; color: var(--texto-3); letter-spacing: .01em; }
+
 .lateral-pie { margin-top: auto; padding-top: 14px; display: flex; flex-direction: column; gap: 12px; }
 .lateral-pie .campo { padding: 0 4px; }
 .lateral-pie select { min-height: 2.125rem; padding-top: .3rem; padding-bottom: .3rem; font-size: .875rem; }
@@ -518,6 +563,7 @@ input[type="checkbox"] {
 
 /* CHAT */
 .chat-layout { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); height: 100%; }
+.chat-layout.sin-columna { grid-template-columns: minmax(0, 1fr); }
 .conversaciones {
   background: rgba(255, 255, 255, .4); border-right: 1px solid var(--borde);
   display: flex; flex-direction: column; padding: 16px 10px 10px; min-height: 0;
@@ -671,8 +717,6 @@ input[type="checkbox"] {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin: 0 0 14px 52px; font-size: .8125rem; color: var(--texto-2);
 }
-.vigencia svg { color: var(--texto-3); flex-shrink: 0; }
-.vigencia b { font-weight: 600; color: var(--texto); }
 
 /* ESTADISTICAS */
 .resumen {
@@ -700,7 +744,6 @@ input[type="checkbox"] {
 .barra-progreso span { display: block; height: 100%; background: var(--primario); border-radius: 999px; }
 .barra-progreso.aviso span { background: #ff9f0a; }
 .tema-n.atencion, .tabla td.atencion { color: var(--aviso); font-weight: 650; }
-.nota-bloque { margin: 0 0 18px; }
 .tarjeta-ambitos { margin-top: 20px; }
 
 /* CONFIGURACION */
@@ -711,10 +754,6 @@ input[type="checkbox"] {
 .parametro-ancho { grid-template-columns: 1fr; gap: 12px; }
 .parametro h3 { font-size: .9375rem; font-weight: 600; letter-spacing: -.008em; }
 .parametro .descripcion { color: var(--texto-2); font-size: .875rem; margin-top: 3px; max-width: 60ch; }
-.parametro dl { display: flex; flex-wrap: wrap; gap: 3px 18px; margin: 9px 0 0; font-size: .75rem; color: var(--texto-3); }
-.parametro dl div { display: flex; gap: 5px; }
-.parametro dt { font-weight: 600; }
-.parametro dd { margin: 0; }
 .parametro-control { display: flex; flex-direction: column; gap: 10px; }
 .parametro-control .fila-acciones { justify-content: flex-end; }
 
@@ -743,10 +782,18 @@ input[type="checkbox"] {
   .contenedor { padding: 0 20px 48px; }
   .encabezado { margin: 0 -20px 18px; padding: 18px 20px 12px; align-items: flex-start; flex-direction: column; gap: 12px; }
   .encabezado h1 { font-size: 1.5rem; }
+  .encabezado .fila-acciones { flex-wrap: wrap; }
+  .filtros .campo, .filtros-fechas { flex: 1 1 9rem; }
+  .filtros select, .filtros input[type="date"] { width: 100%; }
   .chat-layout, .con-indice, .dos-columnas, .rejilla-campos, .parametro, .resumen { grid-template-columns: 1fr; }
   .resumen > div + div { border-left: 0; border-top: 1px solid var(--borde); }
   .indice { position: static; }
   .conversaciones { display: none; }
+  /* en la barra superior queda solo el boton de nueva conversacion */
+  .lateral-hueco { flex-direction: row; justify-content: flex-end; }
+  .lateral .conversaciones { display: flex; flex: none; }
+  .lateral .conversaciones-cabecera { padding: 0; }
+  .lateral .conversaciones-cabecera h2, .lateral .lista-conversaciones, .lateral .conversaciones .vacio { display: none; }
   .entrada { padding: 36px 14px 14px; }
   .hilo { padding: 24px 16px 0; }
   .sugerencias { grid-template-columns: 1fr; }
@@ -783,5 +830,5 @@ input[type="checkbox"] {
   }
   .encabezado, .notificacion, .compositor, .caja-login { -webkit-backdrop-filter: none; backdrop-filter: none; }
   .encabezado { border-bottom: 1px solid var(--borde); }
-  .btn-secundario, .segmentado, .casilla, .insignia { box-shadow: 0 0 0 1px var(--borde); }
+  .btn-secundario, .segmentado, .casilla, .insignia, .dato { box-shadow: 0 0 0 1px var(--borde); }
 }

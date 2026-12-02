@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from nucleo import config  # noqa: F401  # carga las keys ANTES que el motor
 
+from datetime import date
 from typing import Optional, List, Literal
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -614,11 +615,14 @@ def pagina_de_version(doc_id: int, numero: int, pagina: int,
 @app.get("/metricas")
 def get_metricas(carrera: Optional[str] = None,
                  curso: Optional[str] = None,
+                 desde: Optional[date] = None,
+                 hasta: Optional[date] = None,
                  authorization: str = Header(None)):
     """
     Agregados por categoria (no hay preguntas ni usuarios: no se almacenan).
       - Coordinacion: una carrera suya completa, o uno de sus cursos.
       - Docente: solo un curso que tenga asignado.
+    `desde` y `hasta` (AAAA-MM-DD, opcionales) limitan el periodo; ambos dias cuentan.
     """
     usuario = _exigir(authorization, "docente", "coordinacion")
     carrera = carrera or usuario["carrera"]
@@ -629,7 +633,11 @@ def get_metricas(carrera: Optional[str] = None,
         _exigir_ambito_docs(usuario, carrera, curso)
     elif curso and curso not in rag.cursos(carrera):
         raise HTTPException(404, "Curso no encontrado.")
-    return metricas.resumen(carrera, curso)
+    if desde and hasta and desde > hasta:
+        raise HTTPException(400, "La fecha inicial no puede ser posterior a la final.")
+    return metricas.resumen(carrera, curso,
+                            desde.isoformat() if desde else None,
+                            hasta.isoformat() if hasta else None)
 
 
 # ==================== CONFIGURACION DEL SISTEMA (solo coordinacion) ====================

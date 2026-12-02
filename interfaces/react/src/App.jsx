@@ -30,6 +30,8 @@ const PANTALLAS = {
  * Componente raiz.
  * Sin sesion -> Login. Con sesion -> barra lateral (menu segun el rol,
  * en navegacion.js) + la pantalla elegida.
+ * Si el rol solo tiene el chat (estudiante), no hay menu que mostrar: la barra
+ * lateral lleva directamente sus conversaciones (una sola barra, no dos).
  */
 export default function App() {
   const [usuario, setUsuario] = useState(null);
@@ -37,6 +39,7 @@ export default function App() {
   const [seccion, setSeccion] = useState(null);
   const [carrera, setCarrera] = useState(null);  // carrera activa (un usuario puede tener varias)
   const [avisos, setAvisos] = useState([]);
+  const [hueco, setHueco] = useState(null);      // parte de la barra lateral donde el chat pone sus conversaciones
   const contador = useRef(0);
 
   // al cargar, si hay token guardado, preguntamos "quien soy"
@@ -81,6 +84,8 @@ export default function App() {
   if (!usuario) return <Login onOk={entrar} />;
 
   const Pantalla = PANTALLAS[seccion];
+  const menu = MENU[usuario.rol];
+  const soloChat = menu.length === 1 && menu[0].secciones.length === 1 && menu[0].secciones[0].clave === "chat";
   const iniciales = usuario.nombre.split(" ").slice(0, 2).map((p) => p[0]).join("").toUpperCase();
   const avisar = (t) => notificar("exito", t);
   const fallar = (t) => notificar("error", t);
@@ -97,20 +102,22 @@ export default function App() {
             </div>
           </div>
 
-          <nav aria-label="Secciones">
-            {MENU[usuario.rol].map((grupo) => (
-              <div key={grupo.titulo} className="nav-grupo">
-                <div className="nav-grupo-titulo">{grupo.titulo}</div>
-                {grupo.secciones.map(({ clave, texto, icono: Icono }) => (
-                  <button key={clave} className={"nav-item" + (seccion === clave ? " activo" : "")}
-                          aria-current={seccion === clave ? "page" : undefined}
-                          onClick={() => setSeccion(clave)}>
-                    <Icono size={18} />{texto}
-                  </button>
+          {soloChat
+            ? <div className="lateral-hueco" ref={setHueco} />
+            : <nav aria-label="Secciones">
+                {menu.map((grupo) => (
+                  <div key={grupo.titulo} className="nav-grupo">
+                    <div className="nav-grupo-titulo">{grupo.titulo}</div>
+                    {grupo.secciones.map(({ clave, texto, icono: Icono }) => (
+                      <button key={clave} className={"nav-item" + (seccion === clave ? " activo" : "")}
+                              aria-current={seccion === clave ? "page" : undefined}
+                              onClick={() => setSeccion(clave)}>
+                        <Icono size={18} />{texto}
+                      </button>
+                    ))}
+                  </div>
                 ))}
-              </div>
-            ))}
-          </nav>
+              </nav>}
 
           <div className="lateral-pie">
             {usuario.carreras.length > 1 && (
@@ -136,7 +143,8 @@ export default function App() {
 
         <main className="principal">
           {seccion === "chat"
-            ? <Chat key={usuario.usuario + carrera} carrera={carrera} fallar={fallar} />
+            ? <Chat key={usuario.usuario + carrera} carrera={carrera} fallar={fallar}
+                    lateral={soloChat ? hueco : undefined} />
             : Pantalla && (
                 <div className="contenedor">
                   <Pantalla key={usuario.usuario + seccion + carrera} usuario={usuario} carrera={carrera}

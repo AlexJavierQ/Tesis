@@ -4,7 +4,7 @@ RECORRIDO DE PUNTA A PUNTA del prototipo, desde la interfaz, con los tres roles.
 
 Abre un Chrome sin ventana (protocolo DevTools) y hace lo mismo que haria una
 persona: entra como estudiante, docente y coordinacion y comprueba los 13
-requisitos funcionales (47 comprobaciones). De paso guarda capturas de pantalla.
+requisitos funcionales (55 comprobaciones). De paso guarda capturas de pantalla.
 
 SE EJECUTA SOBRE UNA COPIA DE LOS DATOS, nunca sobre datos/ : crea y borra
 cuentas, cursos, carreras y documentos de prueba. En PowerShell, desde la raiz:
@@ -16,10 +16,10 @@ cuentas, cursos, carreras y documentos de prueba. En PowerShell, desde la raiz:
     python -m uvicorn interfaces.api:app --port 8010
 
     # terminal 2: la interfaz apuntando a esa API
-    cd interfaceseact; $env:VITE_API_URL = "http://localhost:8010"; npm run dev -- --port 5183
+    cd interfaces\react; $env:VITE_API_URL = "http://localhost:8010"; npm run dev -- --port 5183
 
     # terminal 3: el recorrido
-    python pruebasecorrido_e2e.py capturas
+    python pruebas\recorrido_e2e.py capturas
 
 Requiere Google Chrome y el paquete `websockets`. Hace tres preguntas al modelo
 de lenguaje, asi que necesita la clave configurada.
@@ -43,6 +43,7 @@ PUERTO = 9333
 SALIDA = sys.argv[1]
 CLAVE = "demo2026"          # cuentas de prueba locales (python -m nucleo.auth --prueba)
 os.makedirs(SALIDA, exist_ok=True)
+DESCARGAS = tempfile.mkdtemp(prefix="descargas_e2e_")   # a donde baja el CSV de la actividad
 
 resultados, errores_consola = [], []
 
@@ -128,6 +129,13 @@ class Pagina:
         await self.cmd("Input.insertText", text=texto)
         await asyncio.sleep(.1)
 
+    async def poner(self, selector, valor, indice=0):
+        """Fija el valor de un <input> controlado por React (p. ej. una fecha) y avisa del cambio."""
+        await self.js(f"""(() => {{ const e = document.querySelectorAll({json.dumps(selector)})[{indice}];
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            set.call(e, {json.dumps(valor)}); e.dispatchEvent(new Event('input', {{bubbles: true}})); }})()""")
+        await asyncio.sleep(.3)
+
     async def elegir(self, selector, valor):
         await self.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
             const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
@@ -187,7 +195,10 @@ async def recorrido(p):
     await p.clic("button[type=submit]")
     ok("RF-01 rechaza credenciales incorrectas", await p.esperar("document.querySelector('.error-formulario')", 8))
     ok("RF-01 el estudiante inicia sesion", await p.entrar("estudiante"))
-    ok("RF-01 el estudiante solo ve el Asistente", await p.textos(".nav-item") == ["Asistente"], await p.textos(".nav-item"))
+    ok("RF-01 el estudiante tiene una sola barra, con sus conversaciones (sin menu)",
+       await p.textos(".nav-item") == [] and await p.esperar("document.querySelectorAll('.lateral .conversaciones').length === 1"
+                                                              " && document.querySelectorAll('.conversaciones').length === 1", 5),
+       await p.textos(".nav-item"))
     await p.captura("02_chat_inicio")
 
     r = await p.preguntar("¿Cuántas horas de prácticas tiene una carrera de ingeniería?")
@@ -280,8 +291,8 @@ async def recorrido(p):
     await p.ir("Estadísticas")
     ok("RF-08 el docente ve las metricas de su curso", await p.esperar("document.querySelector('.resumen dd')", 10),
        await p.textos(".resumen dd"))
-    ok("RF-08 solo puede elegir sus cursos", await p.textos(".encabezado select option") == ["Practicum 2"],
-       await p.textos(".encabezado select option"))
+    ok("RF-08 solo puede elegir sus cursos", await p.textos(".filtros select option") == ["Practicum 2"],
+       await p.textos(".filtros select option"))
     await p.captura("10_docente_estadisticas")
     await p.salir()
 
@@ -296,7 +307,26 @@ async def recorrido(p):
     ok("RF-10 el panel muestra categorias y brechas", len(await p.textos(".tema")) >= 2)
     ok("RNF-03 el panel no muestra preguntas ni personas",
        "¿" not in " ".join(await p.textos(".tema, .tabla td")), "")
+    ok("El panel ya no muestra los avisos superiores", not await p.js("Boolean(document.querySelector('.nota'))"))
     await p.captura("11_coord_panel")
+
+    # filtro por fechas: periodo rapido, rango sin datos y vuelta a todo el historial
+    total = int((await p.textos(".resumen dd"))[0])
+    await p.clic(".filtros .segmentado button", "30 días")
+    await p.esperar("document.querySelector('.resumen dd') || document.querySelector('.vacio')", 10)
+    fechas = await p.js("[...document.querySelectorAll('.filtros input[type=date]')].map(e => e.value)")
+    en_30 = int((await p.textos(".resumen dd") or ["0"])[0])
+    ok("RF-10 el periodo rapido fija las fechas y acota las consultas",
+       all(fechas) and fechas[0] < fechas[1] and 0 < en_30 < total, f"{fechas} {en_30} de {total}")
+    await p.captura("11b_coord_panel_filtro")
+    await p.poner(".filtros input[type=date]", "2020-01-01", 0)
+    await p.poner(".filtros input[type=date]", "2020-01-31", 1)
+    ok("RF-10 un rango sin consultas lo dice con claridad",
+       await p.esperar("[...document.querySelectorAll('.vacio strong')].some(e => e.textContent.includes('No hay consultas en ese periodo'))", 10))
+    await p.clic(".vacio button", "Ver todo")
+    ok("RF-10 'Ver todo' vuelve al historial completo",
+       await p.esperar(f"document.querySelector('.resumen dd') && document.querySelector('.resumen dd').textContent === '{total}'", 10),
+       await p.textos(".resumen dd"))
 
     await p.ir("Documentos")
     await p.esperar("document.querySelector('.indice-item')", 10)
@@ -351,7 +381,7 @@ async def recorrido(p):
     await p.js(fila_u + ".querySelector('button[aria-label^=\"Eliminar\"]').click()")
     await p.confirmar()
     ok("RF-11 elimina la cuenta tras confirmarlo", await p.esperar("!" + fila_u, 10))
-    yo = "[...document.querySelectorAll('.tabla tbody tr')].find(tr => tr.textContent.includes('Usuario: coord') && tr.textContent.includes('Tú'))"
+    yo = "[...document.querySelectorAll('.tabla tbody tr')].find(tr => tr.textContent.includes('Usuario coord') && tr.textContent.includes('Tú'))"
     ok("Nadie se quita a si mismo (rol, estado y eliminar bloqueados)",
        await p.js(f"{yo}.querySelector('select').disabled && {yo}.querySelector('td:nth-child(4) button').disabled "
                   f"&& {yo}.querySelector('button[aria-label^=\"Eliminar\"]').disabled"))
@@ -364,6 +394,9 @@ async def recorrido(p):
     ok("RF-12 crea una carrera y queda a su cargo",
        await p.esperar("[...document.querySelectorAll('.filas > li')].some(li => li.textContent.includes('Telecomunicaciones') && li.textContent.includes('A tu cargo'))", 15),
        await p.avisos())
+    ok("RF-12 cada carrera muestra quien la coordina en un recuadro con su titulo",
+       await p.js("[...document.querySelectorAll('.fila > .dato')].some(d => d.querySelector('b').textContent === 'Coordina'"
+                  " && d.querySelectorAll('span').length >= 1)"))
     ok("RF-12 la carrera nueva aparece en el selector de carrera activa",
        await p.esperar("[...document.querySelectorAll('.lateral-pie select option')].some(o => o.value === 'telecomunicaciones')", 8))
     await p.captura("16_carreras")
@@ -391,6 +424,31 @@ async def recorrido(p):
        await p.esperar("[...document.querySelectorAll('.tabla tbody tr')].some(tr => tr.textContent.includes('Carrera creada'))", 10),
        (await p.textos(".tabla tbody tr"))[:2])
     await p.captura("18_actividad")
+
+    # exportar la actividad a CSV: se revisa el archivo que genera la pagina y que se descarga
+    await p.js("""(() => { window.__csv = null; const crear = URL.createObjectURL.bind(URL);
+        URL.createObjectURL = (b) => { b.text().then(t => { window.__csv = t; }); return crear(b); }; })()""")
+    await p.clic(".encabezado button", "Exportar CSV")
+    await p.esperar("window.__csv", 15, "CSV")
+    csv = await p.js("window.__csv") or ""
+    lineas = csv.lstrip(chr(0xFEFF)).split(chr(13) + chr(10))
+    ok("Exporta la actividad a CSV (cabecera y una fila por registro)",
+       lineas[0].replace(";", ",") == '"Fecha","Usuario","Acción","Categoría","Detalle"'
+       and len(lineas) > 10 and any("Carrera creada" in x for x in lineas), lineas[:2])
+    descargado = False
+    for _ in range(20):
+        descargado = any(f.startswith("actividad_") and f.endswith(".csv") for f in os.listdir(DESCARGAS))
+        if descargado:
+            break
+        await asyncio.sleep(.25)
+    ok("El CSV se descarga como archivo", descargado, os.listdir(DESCARGAS))
+    await p.clic(".segmentado button", "Documentos")
+    await p.js("window.__csv = null")
+    await p.clic(".encabezado button", "Exportar CSV")
+    await p.esperar("window.__csv", 15, "CSV filtrado")
+    filtrado = (await p.js("window.__csv") or "").split(chr(13) + chr(10))[1:]
+    ok("El CSV respeta el filtro puesto en pantalla",
+       len(filtrado) >= 1 and all('"Documentos"' in x for x in filtrado), filtrado[:2])
     await p.salir()
 
 
@@ -415,6 +473,7 @@ async def main():
             for dominio in ("Page", "Runtime", "Log", "DOM"):
                 await p.cmd(dominio + ".enable")
             await p.cmd("Emulation.setDeviceMetricsOverride", width=1240, height=775, deviceScaleFactor=2, mobile=False)
+            await p.cmd("Page.setDownloadBehavior", behavior="allow", downloadPath=DESCARGAS)
             try:
                 await recorrido(p)
             except Exception as e:

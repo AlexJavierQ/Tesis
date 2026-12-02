@@ -137,7 +137,7 @@ export const api = {
     }),
 
   // solo coordinacion: bitacora y configuracion del sistema
-  logs: () => pedir("/logs"),
+  logs: (limite = 200) => pedir("/logs?limite=" + limite),
   parametros: () => pedir("/parametros"),
   cambiarParametro: (clave, valor) =>
     pedir(`/parametros/${encodeURIComponent(clave)}`, {
@@ -147,10 +147,13 @@ export const api = {
     }),
 
   // metricas (coord: sin curso -> global de la carrera; docente: siempre con curso)
-  metricas: (carrera, curso) => {
+  // desde / hasta ("AAAA-MM-DD", opcionales) limitan el periodo
+  metricas: (carrera, curso, desde, hasta) => {
     const q = new URLSearchParams();
     if (carrera) q.append("carrera", carrera);
     if (curso) q.append("curso", curso);
+    if (desde) q.append("desde", desde);
+    if (hasta) q.append("hasta", hasta);
     return pedir("/metricas?" + q);
   },
 

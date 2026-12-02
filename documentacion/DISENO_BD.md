@@ -199,7 +199,9 @@ evaluada**; el vocabulario debe validarse con la coordinación.
 El panel (`GET /metricas`) devuelve únicamente agregados: totales, categorías
 más consultadas, **brechas documentales** (categorías con consultas sin
 respaldo) y, para la coordinación, el reparto por ámbito (normativa general y
-cada curso). Los saludos y agradecimientos no se cuentan como consultas.
+cada curso). Acepta un rango de fechas opcional (`desde`, `hasta`, en formato
+AAAA-MM-DD; ambos días cuentan). Los saludos y agradecimientos no se cuentan
+como consultas.
 
 ### Auditoría y configuración
 

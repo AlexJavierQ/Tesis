@@ -79,7 +79,7 @@ de prueba con contraseña conocida. **No lo uses en un servidor real.**
 
 | Rol | Gestiona |
 |---|---|
-| Coordinación | En sus carreras: documentos generales, cursos, asignación de docentes y panel de estadísticas. Además administra el sistema: carreras, todos los usuarios, configuración y registro de actividad |
+| Coordinación | En sus carreras: documentos generales, cursos, asignación de docentes y panel de estadísticas (con filtro por fechas). Además administra el sistema: carreras, todos los usuarios, configuración y registro de actividad (exportable a CSV) |
 | Docente | Documentos y estadísticas de los cursos que tiene asignados |
 | Estudiante | Chat con historial, solo en sus carreras |
 

@@ -22,6 +22,12 @@ export function dia(texto) {
   return isNaN(d) ? texto : FORMATO_DIA.format(d);
 }
 
+/** Date -> "2026-10-19" segun la fecha LOCAL (toISOString daria la de UTC) */
+export function diaISO(d) {
+  const dos = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())}`;
+}
+
 /** "computacion" -> "Computacion" (nombres guardados en minusculas) */
 export function nombre(texto) {
   return texto ? texto.charAt(0).toUpperCase() + texto.slice(1) : "";

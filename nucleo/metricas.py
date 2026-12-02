@@ -19,7 +19,7 @@ La tabla `consultas` de la v5 (pregunta literal + usuario) ya no existe en el
 esquema: al migrar a la v7 se movio a datos/archivo_v6.db.
 
 Uso: la API registra cada consulta con `registrar(...)` y el panel de
-metricas llama `resumen(carrera, curso)`.
+metricas llama `resumen(carrera, curso, desde, hasta)`.
 """
 from nucleo import bd, categorias
 
@@ -41,12 +41,21 @@ def registrar(pregunta, con_respaldo, carrera, curso=None, modo="general",
         return bd._insertar_evento(c, caid, cuid, modo, categoria, con_respaldo, origen, dia)
 
 
-def _filtro(carrera, curso):
-    """WHERE y parametros para un ambito: toda la carrera, o solo un curso."""
+def _filtro(carrera, curso, desde=None, hasta=None):
+    """
+    WHERE y parametros para un ambito (toda la carrera, o solo un curso) y,
+    si se indican, un rango de dias (AAAA-MM-DD, ambos extremos incluidos).
+    """
     sql, params = "WHERE ca.nombre = ?", [carrera]
     if curso:
         sql += " AND cu.nombre = ?"
         params.append(curso)
+    if desde:
+        sql += " AND e.dia >= ?"
+        params.append(desde)
+    if hasta:
+        sql += " AND e.dia <= ?"
+        params.append(hasta)
     return sql, params
 
 
@@ -56,9 +65,10 @@ _DESDE = """FROM consulta_eventos e
             LEFT JOIN cursos cu       ON ec.curso_id = cu.id """
 
 
-def resumen(carrera, curso=None):
+def resumen(carrera, curso=None, desde=None, hasta=None):
     """
-    Agregados de un ambito (una carrera completa, o uno de sus cursos):
+    Agregados de un ambito (una carrera completa, o uno de sus cursos), de todo
+    el historial o solo de los dias entre `desde` y `hasta` (AAAA-MM-DD):
       total, con_respaldo, sin_respaldo, pct_respaldo
       categorias: [{clave, etiqueta, total, sin_respaldo, pct_sin_respaldo}]
                   de la mas consultada a la menos (solo las que tienen consultas)
@@ -67,10 +77,10 @@ def resumen(carrera, curso=None):
       ambitos:    [{curso (None = normativa general), total, sin_respaldo}]
                   (solo al ver la carrera completa)
       sinteticas: cuantos eventos son datos de demostracion
-      desde, hasta: primer y ultimo dia con consultas
+      desde, hasta: primer y ultimo dia con consultas (dentro del rango pedido)
     Nunca devuelve preguntas ni usuarios: la tabla no los tiene.
     """
-    donde, params = _filtro(carrera, curso)
+    donde, params = _filtro(carrera, curso, desde, hasta)
     with bd.transaccion() as c:
         total, con, sinteticas, desde, hasta = c.execute(f"""
             SELECT COUNT(*), IFNULL(SUM(e.con_respaldo), 0),

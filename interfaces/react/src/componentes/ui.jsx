@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CircleCheck, CircleX, X } from "lucide-react";
 
@@ -61,6 +61,25 @@ export function PanelFormulario({ titulo, descripcion, onCancelar, onEnviar, tex
 /** Etiqueta de color. tipo: primario | exito | peligro | aviso | (neutro). */
 export function Insignia({ tipo, children }) {
   return <span className={"insignia" + (tipo ? " insignia-" + tipo : "")}>{children}</span>;
+}
+
+/**
+ * Dato corto con su titulo, dentro de un recuadro de color suave: el titulo va
+ * resaltado a la izquierda y el valor (o varios, cada uno en su casilla) a la
+ * derecha. Sirve para leer de un vistazo "que es" y "cuanto vale".
+ *   <Dato titulo="Versión">3</Dato>
+ *   <Dato titulo="Coordina" tipo="violeta" valores={["Ana", "Luis"]} />
+ * tipo: azul | verde | naranja | violeta | (gris)
+ */
+export function Dato({ titulo, tipo, valores, children }) {
+  const lista = valores ?? [children];
+  return (
+    <span className={"dato" + (tipo ? " dato-" + tipo : "")}>
+      <b>{titulo}</b>
+      {/* el espacio no se ve (las casillas van pegadas), pero separa las palabras al copiar o leer el texto */}
+      {lista.map((v, i) => <Fragment key={i}>{" "}<span>{v}</span></Fragment>)}
+    </span>
+  );
 }
 
 /** Mensaje para cuando una lista esta vacia: dice que pasa y que hacer. */

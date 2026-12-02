@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Landmark, GraduationCap, Plus } from "lucide-react";
 import { api } from "../../api";
-import { nombre, plural } from "../../formato";
-import { Encabezado, Tarjeta, Insignia, Vacio, PanelFormulario } from "../ui";
+import { nombre } from "../../formato";
+import { Encabezado, Tarjeta, Insignia, Dato, Vacio, PanelFormulario } from "../ui";
 
 /**
  * Carreras, agrupadas por facultad (solo coordinacion): la estructura
@@ -119,7 +119,8 @@ export default function Institucion({ usuario, refrescarUsuario, avisar, fallar 
         ? <Tarjeta><Vacio icono={Landmark} titulo="Aún no hay facultades">Crea la primera con «Nueva facultad».</Vacio></Tarjeta>
         : <div className="pila">
             {facultades.map((f) => (
-              <Tarjeta key={f.nombre} titulo={f.nombre} descripcion={plural(f.carreras.length, "carrera")}>
+              <Tarjeta key={f.nombre} titulo={f.nombre}
+                       descripcion={<Dato titulo="Carreras">{f.carreras.length}</Dato>}>
                 {f.carreras.length === 0
                   ? <Vacio icono={GraduationCap} titulo="Sin carreras">Usa «Nueva carrera» para agregar una.</Vacio>
                   : <ul className="filas">
@@ -130,12 +131,12 @@ export default function Institucion({ usuario, refrescarUsuario, avisar, fallar 
                             <div className="fila-titulo">{nombre(c)}</div>
                             <div className="fila-meta">
                               {c in cursos
-                                ? <><span>{plural(cursos[c], "curso")}</span><Insignia tipo="primario">A tu cargo</Insignia></>
-                                : <span>La coordina otra cuenta</span>}
+                                ? <><Dato titulo="Cursos" tipo="azul">{cursos[c]}</Dato><Insignia tipo="primario">A tu cargo</Insignia></>
+                                : <Insignia>La coordina otra cuenta</Insignia>}
                             </div>
                           </div>
                           {coordinadores[c]?.length
-                            ? <span className="fila-meta">Coordina: {coordinadores[c].join(", ")}</span>
+                            ? <Dato titulo="Coordina" tipo="violeta" valores={coordinadores[c]} />
                             : <Insignia tipo="aviso">Sin coordinador</Insignia>}
                         </li>
                       ))}

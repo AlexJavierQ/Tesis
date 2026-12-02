@@ -459,6 +459,20 @@ class PruebasAnalitica(unittest.TestCase):
                                         {"curso": "Curso Y", "total": 1, "sin_respaldo": 0}])
         self.assertEqual(d["sinteticas"], 0)
 
+    def test_el_panel_filtra_por_rango_de_fechas(self):
+        from datetime import date, timedelta
+        dia = self.panel("an_coord").json()["desde"]            # todas las consultas son del mismo dia
+        antes = (date.fromisoformat(dia) - timedelta(days=1)).isoformat()
+        despues = (date.fromisoformat(dia) + timedelta(days=1)).isoformat()
+        self.assertEqual(self.panel("an_coord", desde=dia, hasta=dia).json()["total"], 7, "los extremos cuentan")
+        self.assertEqual(self.panel("an_coord", desde=antes).json()["total"], 7)
+        self.assertEqual(self.panel("an_doc_x", curso="Curso X", hasta=despues).json()["total"], 2)
+        vacio = self.panel("an_coord", hasta=antes).json()
+        self.assertEqual((vacio["total"], vacio["categorias"], vacio["brechas"], vacio["ambitos"]), (0, [], [], []))
+        self.assertEqual(self.panel("an_coord", desde=despues).json()["total"], 0)
+        self.assertEqual(self.panel("an_coord", desde=despues, hasta=antes).status_code, 400)
+        self.assertEqual(self.panel("an_coord", desde="ayer").status_code, 422)
+
     def test_el_panel_no_expone_preguntas_ni_personas(self):
         crudo = self.panel("an_coord").text + self.panel("an_doc_x", curso="Curso X").text
         for dato in ("1104567890", "juan.perez", "Juan", "an_est", "cafeter", "¿"):
