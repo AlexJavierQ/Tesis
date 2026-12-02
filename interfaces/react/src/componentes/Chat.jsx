@@ -22,6 +22,12 @@ const ALCANCES = [
   { valor: "curso", texto: "Solo el curso", ayuda: "Busca solo en el material del curso elegido." },
 ];
 
+/** El modelo a veces marca negritas con **asteriscos**: se muestran como negrita (nada mas se interpreta). */
+function Texto({ children }) {
+  return String(children).split(/\*\*(.+?)\*\*/g)
+    .map((parte, i) => (i % 2 ? <strong key={i}>{parte}</strong> : parte));
+}
+
 /**
  * Chat con HISTORIAL persistente.
  *  - columna izquierda: "Conversaciones" + boton de nueva.
@@ -243,7 +249,7 @@ export default function Chat({ carrera, fallar }) {
                         </Insignia>
                       </div>
                     )}
-                    <div className="texto">{m.texto}</div>
+                    <div className="texto"><Texto>{m.texto}</Texto></div>
                     {m.citas?.length > 0 && (
                       <div className="citas">
                         <div className="citas-titulo">Fuentes</div>

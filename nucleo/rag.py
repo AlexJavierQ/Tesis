@@ -221,12 +221,15 @@ REGLAS = """Reglas:
 - Si la respuesta incluye fechas, plazos, contactos o enlaces y la vigencia de
   esa fuente dice que es historica o de un periodo pasado, empieza diciendo de
   que periodo es el dato (por ejemplo: "Segun la capacitacion del periodo
-  abril-agosto de 2024, ...") y termina recomendando confirmar el dato vigente
-  con el docente o la coordinacion. Nunca presentes un plazo historico como actual.
+  abril-agosto de 2024, ...") y termina advirtiendo que el dato corresponde a
+  ese periodo y puede haber cambiado. Nunca presentes un plazo historico como actual.
+- No remitas al estudiante a otras personas ni oficinas (docente, coordinacion,
+  secretaria): limitate a lo que dicen los documentos.
 - Si dos fuentes dan datos distintos sobre lo mismo, muestra ambos e indica de
   que fuente sale cada uno. No elijas uno ni los combines.
 - Si la vigencia de la fuente dice que esta vigente, no agregues advertencias.
-- Redacta breve y claro, en espanol, y al final indica la fuente real con este
+- Redacta breve y claro, en espanol y en texto plano (sin Markdown: no uses
+  asteriscos ni numerales), y al final indica la fuente real con este
   formato: (Fuente: <nombre del archivo>, pag. <numero>)."""
 
 

@@ -28,11 +28,12 @@ export default function Institucion({ usuario, refrescarUsuario, avisar, fallar 
       const usuarios = await api.usuarios.listar();
       const coord = {};
       const nCursos = {};
+      const mias = usuarios.find((u) => u.usuario === usuario.usuario)?.carreras || usuario.carreras;
       for (const f of fs) {
         for (const c of f.carreras) {
           coord[c] = usuarios.filter((u) => u.rol === "coordinacion" && u.carreras.includes(c)).map((u) => u.nombre);
           // los cursos solo se consultan en las carreras que esta cuenta tiene a su cargo
-          if (usuario.carreras.includes(c)) nCursos[c] = (await api.cursos(c)).length;
+          if (mias.includes(c)) nCursos[c] = (await api.cursos(c)).length;
         }
       }
       setCoordinadores(coord);
@@ -129,8 +130,8 @@ export default function Institucion({ usuario, refrescarUsuario, avisar, fallar 
                             <div className="fila-titulo">{nombre(c)}</div>
                             <div className="fila-meta">
                               {c in cursos
-                                ? <span>{plural(cursos[c], "curso")} · a tu cargo</span>
-                                : <span>No está a tu cargo</span>}
+                                ? <><span>{plural(cursos[c], "curso")}</span><Insignia tipo="primario">A tu cargo</Insignia></>
+                                : <span>La coordina otra cuenta</span>}
                             </div>
                           </div>
                           {coordinadores[c]?.length

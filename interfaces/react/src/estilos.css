@@ -321,11 +321,13 @@ input[type="checkbox"] {
 .nota svg { flex-shrink: 0; margin-top: 2px; }
 .nota.aviso { background: var(--aviso-suave); color: var(--aviso); }
 
-/* avisos flotantes: entran por la derecha y salen por la derecha */
+/* avisos flotantes: bajan desde arriba, al centro (no tapan los botones de la cabecera), y salen por arriba */
 .notificaciones {
-  position: fixed; top: 18px; right: 18px; z-index: 60;
-  display: flex; flex-direction: column; gap: 10px; width: min(360px, calc(100vw - 36px));
+  position: fixed; top: 14px; left: 50%; translate: -50% 0; z-index: 60;
+  display: flex; flex-direction: column; gap: 10px; width: min(380px, calc(100vw - 28px));
+  pointer-events: none;
 }
+.notificacion { pointer-events: auto; }
 .notificacion {
   display: flex; gap: 11px; align-items: flex-start;
   padding: 13px 14px; border-radius: 14px;
@@ -345,8 +347,8 @@ input[type="checkbox"] {
   transition: transform var(--rapido) ease-out;
 }
 .notificacion button:active { transform: scale(.9); }
-@keyframes aviso-entrar { from { opacity: 0; transform: translateX(24px) scale(.97); } }
-@keyframes aviso-salir { to { opacity: 0; transform: translateX(24px) scale(.97); } }
+@keyframes aviso-entrar { from { opacity: 0; transform: translateY(-22px) scale(.97); } }
+@keyframes aviso-salir { to { opacity: 0; transform: translateY(-22px) scale(.97); } }
 
 /* hoja modal: oscurece el fondo y lo aleja un poco; entra y sale por el mismo camino */
 .hoja-fondo {
