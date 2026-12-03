@@ -256,7 +256,10 @@ bitácora. La clave de API **no** es un parámetro: se queda fuera de la base de
 - Contraseñas con PBKDF2-HMAC-SHA256, 200.000 iteraciones, sal aleatoria y comparación en tiempo constante.
 - Tokens de sesión opacos (32 bytes aleatorios) guardados en la base, con
   expiración configurable. Desactivar a un usuario o cambiar su contraseña cierra sus sesiones.
-- Login con usuario o correo. Los intentos fallidos quedan en la bitácora.
+- Login con usuario o correo. Los intentos fallidos quedan en la bitácora. Tras 5 fallos seguidos de una
+  cuenta (o 30 desde una misma dirección) en 15 minutos, el acceso responde 429 hasta que pase la espera
+  (`nucleo/intentos.py`; OWASP ASVS 5.0, requisito 6.3.1).
+- Las contraseñas nuevas exigen al menos 8 caracteres (OWASP ASVS 5.0, requisito 6.2.1).
 - Protección contra rutas manipuladas (`../`) al servir PDFs; validación de que el archivo sea PDF y de su tamaño.
 - CORS limitado a los orígenes conocidos; la clave de API en `secrets.toml`, ignorado por git.
 

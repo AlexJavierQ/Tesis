@@ -8,6 +8,7 @@ import { fecha, diaISO } from "../../formato";
 const ACCIONES = {
   login: ["Inicio de sesión", "sesiones", "exito"],
   login_fallido: ["Intento fallido de acceso", "sesiones", "peligro"],
+  login_bloqueado: ["Acceso bloqueado por intentos", "sesiones", "peligro"],
   logout: ["Cierre de sesión", "sesiones"],
   crear_usuario: ["Usuario creado", "usuarios", "primario"],
   editar_usuario: ["Usuario modificado", "usuarios"],

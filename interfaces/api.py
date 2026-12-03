@@ -33,12 +33,12 @@ from nucleo import config  # noqa: F401  # carga las keys ANTES que el motor
 
 from datetime import date
 from typing import Optional, List, Literal
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from nucleo import (rag, ingest, vectorstore, pdfreader, metricas, auth, bd,
+from nucleo import (rag, ingest, vectorstore, pdfreader, metricas, auth, bd, intentos,
                     historial, parametros, memoria)
 
 app = FastAPI(title="API Asistente de Practicum", version="6.0")
@@ -59,6 +59,9 @@ Rol = Literal["estudiante", "docente", "coordinacion"]
 
 
 # ---------- MODELOS de peticion/respuesta ----------
+MIN_PASSWORD = 8     # OWASP ASVS 5.0, requisito 6.2.1: al menos 8 caracteres
+
+
 class Credenciales(BaseModel):
     usuario: str = Field(..., max_length=120)      # usuario o correo
     password: str = Field(..., max_length=200)
@@ -77,7 +80,7 @@ class UsuarioNuevo(BaseModel):
     usuario: str = Field(..., min_length=1, max_length=60)
     nombre: str = Field(..., min_length=1, max_length=120)
     correo: str = Field(..., max_length=120)
-    password: str = Field(..., min_length=6, max_length=200)
+    password: str = Field(..., min_length=MIN_PASSWORD, max_length=200)
     rol: Rol
     carreras: List[str] = []
 
@@ -87,7 +90,7 @@ class UsuarioCambio(BaseModel):
     carreras: Optional[List[str]] = None
     nombre: Optional[str] = Field(None, max_length=120)
     correo: Optional[str] = Field(None, max_length=120)
-    nuevo_password: Optional[str] = Field(None, min_length=6, max_length=200)
+    nuevo_password: Optional[str] = Field(None, min_length=MIN_PASSWORD, max_length=200)
     activo: Optional[bool] = None
 
 
@@ -282,12 +285,25 @@ def asignar_docentes_curso(carrera: str, curso: str, d: Docentes,
 
 # ==================== AUTENTICACION ====================
 @app.post("/login")
-def api_login(cred: Credenciales):
-    """Devuelve un token si las credenciales son correctas (usuario o correo)."""
+def api_login(cred: Credenciales, request: Request):
+    """
+    Devuelve un token si las credenciales son correctas (usuario o correo).
+    Tras varios fallos seguidos responde 429 hasta que pase la espera (nucleo/intentos.py).
+    """
+    origen = request.client.host if request.client else None
+    falta = intentos.espera(cred.usuario, origen)
+    if falta:
+        minutos = -(-falta // 60)
+        raise HTTPException(429, "Demasiados intentos fallidos. Espera "
+                                 f"{minutos} {'minuto' if minutos == 1 else 'minutos'} y vuelve a intentar.",
+                            headers={"Retry-After": str(falta)})
     token = auth.login(cred.usuario, cred.password)
     if not token:
         bd.log("login_fallido", cred.usuario.strip()[:120])
+        if intentos.registrar_fallo(cred.usuario, origen):
+            bd.log("login_bloqueado", cred.usuario.strip()[:120])
         raise HTTPException(401, "Usuario o contrasena incorrectos.")
+    intentos.registrar_exito(cred.usuario)
     usuario = auth.usuario_de(token)
     bd.log("login", "", usuario["usuario"])
     return {"token": token, "usuario": usuario}

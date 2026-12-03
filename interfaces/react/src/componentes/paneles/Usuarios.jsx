@@ -7,6 +7,8 @@ import { Encabezado, Tarjeta, Insignia, Dato, Segmentado, PanelFormulario, Vacio
 
 // los tres roles del sistema
 const ROLES = ["estudiante", "docente", "coordinacion"];
+// longitud minima de la contrasena (la API exige la misma)
+const MIN_PASSWORD = 8;
 
 /**
  * Gestion de usuarios (solo coordinacion, que administra el sistema): todas
@@ -60,8 +62,8 @@ export default function Usuarios({ usuario, carrera, avisar, fallar }) {
   async function cambiarPassword(u) {
     const p = await dialogo.pedirTexto({
       titulo: `Nueva contraseña para ${u.nombre}`,
-      etiqueta: "Contraseña", tipo: "password", minimo: 6,
-      ayuda: "Mínimo 6 caracteres. Sus sesiones abiertas se cerrarán.",
+      etiqueta: "Contraseña", tipo: "password", minimo: MIN_PASSWORD,
+      ayuda: `Mínimo ${MIN_PASSWORD} caracteres. Sus sesiones abiertas se cerrarán.`,
       accion: "Cambiar contraseña",
     });
     if (!p) return;
@@ -229,7 +231,7 @@ function NuevoUsuario({ roles, carreras, carreraInicial, onCerrar, onCrear }) {
   });
   const cambiar = (campo) => (e) => setD({ ...d, [campo]: e.target.value });
   const valido = Boolean(d.usuario.trim() && d.nombre.trim() && d.correo.trim()
-    && d.password.length >= 6 && d.carreras.length > 0);
+    && d.password.length >= MIN_PASSWORD && d.carreras.length > 0);
 
   function marcar(c) {
     setD({ ...d, carreras: d.carreras.includes(c) ? d.carreras.filter((x) => x !== c) : [...d.carreras, c] });
@@ -250,7 +252,7 @@ function NuevoUsuario({ roles, carreras, carreraInicial, onCerrar, onCrear }) {
                  autoComplete="off" spellCheck={false} /></label>
         <label className="campo"><span>Contraseña inicial</span>
           <input type="password" value={d.password} onChange={cambiar("password")} autoComplete="new-password" />
-          <small>Mínimo 6 caracteres.</small></label>
+          <small>Mínimo {MIN_PASSWORD} caracteres.</small></label>
         <label className="campo"><span>Rol</span>
           <select value={d.rol} onChange={cambiar("rol")}>
             {roles.map((r) => <option key={r} value={r}>{NOMBRE_ROL[r]}</option>)}

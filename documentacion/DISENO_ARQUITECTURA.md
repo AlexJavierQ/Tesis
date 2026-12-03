@@ -57,6 +57,7 @@ flowchart LR
 | `llm.py` | Adaptador de Groq con medición de tokens y reintento ante límites |
 | `bd.py` | Esquema relacional, migraciones y catálogo de documentos |
 | `auth.py` | Contraseñas (PBKDF2), sesiones con expiración, usuarios y primera cuenta de coordinación |
+| `intentos.py` | Límite de intentos fallidos de acceso por cuenta y por dirección (en memoria) |
 | `historial.py` | Conversaciones y mensajes por usuario |
 | `metricas.py` | Analítica minimizada: un evento por consulta (categoría, respaldo, día) y agregados para el panel |
 | `categorias.py` | Vocabulario cerrado de categorías y clasificación de la pregunta por palabras clave |

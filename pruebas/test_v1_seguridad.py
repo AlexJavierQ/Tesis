@@ -33,7 +33,7 @@ import fitz  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from interfaces.api import app  # noqa: E402
-from nucleo import auth, bd, categorias, ingest, metricas, parametros  # noqa: E402
+from nucleo import auth, bd, categorias, ingest, intentos, metricas, parametros  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLAVE = "clave-de-prueba-2026"
@@ -319,6 +319,75 @@ class PruebasAutorizacion(unittest.TestCase):
         self.assertEqual(cl.put("/usuarios/est_baja", headers=sesion("coord_a"), json={"activo": False}).status_code, 200)
         self.assertEqual(cl.get("/me", headers=es).status_code, 401)
         self.assertEqual(cl.post("/login", json={"usuario": "est_baja", "password": CLAVE}).status_code, 401)
+
+
+# ============================== ACCESO ==============================
+class PruebasAcceso(unittest.TestCase):
+    """RNF-02 frente a OWASP ASVS 5.0: contrasena (6.2.1), intentos (6.3.1) y cierre de sesion (7.4.1)."""
+
+    def setUp(self):
+        intentos.reiniciar()
+        self.ahora = 1000.0
+        parche = patch.object(intentos, "reloj", lambda: self.ahora)
+        parche.start()
+        self.addCleanup(parche.stop)
+        self.addCleanup(intentos.reiniciar)
+
+    def _entrar(self, usuario, clave=CLAVE):
+        return cl.post("/login", json={"usuario": usuario, "password": clave})
+
+    def test_la_contrasena_exige_ocho_caracteres(self):
+        co = sesion("coord_a")
+        nuevo = {"usuario": "est_corta", "nombre": "Corta", "correo": "est_corta@prueba.local",
+                 "rol": "estudiante", "carreras": [A]}
+        self.assertEqual(cl.post("/usuarios", headers=co, json={**nuevo, "password": "x" * 7}).status_code, 422)
+        self.assertIsNone(bd.id_usuario("est_corta"))
+        self.assertEqual(cl.post("/usuarios", headers=co, json={**nuevo, "password": "x" * 8}).status_code, 200)
+        self.assertEqual(cl.put("/usuarios/est_corta", headers=co,
+                                json={"nuevo_password": "y" * 7}).status_code, 422)
+        self.assertEqual(self._entrar("est_corta", "x" * 8).status_code, 200, "la contrasena no cambio")
+        self.assertEqual(cl.put("/usuarios/est_corta", headers=co,
+                                json={"nuevo_password": "y" * 8}).status_code, 200)
+        self.assertEqual(self._entrar("est_corta", "y" * 8).status_code, 200)
+
+    def test_cinco_fallos_bloquean_la_cuenta_y_la_espera_la_libera(self):
+        for _ in range(intentos.MAX_POR_CUENTA):
+            self.assertEqual(self._entrar("est_a", "no-es-la-clave").status_code, 401)
+        r = self._entrar("est_a")
+        self.assertEqual(r.status_code, 429, "ni con la contrasena correcta mientras dura el bloqueo")
+        self.assertIn("Demasiados intentos", r.json()["detail"])
+        self.assertEqual(int(r.headers["Retry-After"]), intentos.VENTANA)
+        self.assertEqual(self._entrar("EST_A ", "no-es-la-clave").status_code, 429, "misma cuenta, otra escritura")
+        self.assertEqual(self._entrar("doc_a1").status_code, 200, "las demas cuentas no se bloquean")
+        self.ahora += intentos.VENTANA - 1
+        self.assertEqual(self._entrar("est_a").status_code, 429)
+        self.ahora += 1
+        self.assertEqual(self._entrar("est_a").status_code, 200)
+        with bd.transaccion() as c:
+            n = c.execute("SELECT COUNT(*) FROM logs WHERE accion='login_bloqueado' AND detalle='est_a'").fetchone()[0]
+        self.assertEqual(n, 1, "el bloqueo se anota una sola vez en la actividad")
+
+    def test_un_acceso_correcto_borra_los_fallos_anteriores(self):
+        for _ in range(intentos.MAX_POR_CUENTA - 1):
+            self.assertEqual(self._entrar("est_a", "no-es-la-clave").status_code, 401)
+        self.assertEqual(self._entrar("est_a").status_code, 200)
+        for _ in range(intentos.MAX_POR_CUENTA - 1):
+            self.assertEqual(self._entrar("est_a", "no-es-la-clave").status_code, 401)
+        self.assertEqual(self._entrar("est_a").status_code, 200)
+
+    def test_muchos_fallos_del_mismo_origen_bloquean_aunque_cambie_la_cuenta(self):
+        for n in range(intentos.MAX_POR_ORIGEN):
+            self.assertEqual(self._entrar(f"cuenta_inventada_{n}", "x").status_code, 401)
+        self.assertEqual(self._entrar("est_a").status_code, 429)
+        self.ahora += intentos.VENTANA
+        self.assertEqual(self._entrar("est_a").status_code, 200)
+
+    def test_tras_cerrar_la_sesion_el_token_ya_no_sirve(self):
+        es = sesion("est_a")
+        self.assertEqual(cl.get("/me", headers=es).status_code, 200)
+        self.assertEqual(cl.post("/logout", headers=es).status_code, 200)
+        self.assertEqual(cl.get("/me", headers=es).status_code, 401)
+        self.assertEqual(cl.get("/conversaciones", headers=es).status_code, 401)
 
 
 # ============================== CITAS ==============================
