@@ -128,5 +128,6 @@ Documentación principal: [entrega V1 para revisión](documentacion/V1_ENTREGA_R
 [requisitos V1](documentacion/V1_REQUISITOS_BASE_REVISION.md),
 [arquitectura](documentacion/DISENO_ARQUITECTURA.md),
 [base de datos](documentacion/DISENO_BD.md),
+[propuesta de esquema v8, sin valores NULL](documentacion/V8_PROPUESTA_MODELO_NORMALIZADO.md),
 [formato de documentos](documentacion/FORMATO_DOCUMENTOS.md),
 [resumen técnico](documentacion/RESUMEN_PARA_REVISION.md).
