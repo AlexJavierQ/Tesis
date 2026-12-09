@@ -63,7 +63,9 @@ def instalar_react():
     react = os.path.join(BASE, "interfaces", "react")
     if not os.path.isdir(os.path.join(react, "node_modules")):
         paso("Instalando dependencias de React (npm install)...")
-        subprocess.check_call(["npm", "install"], cwd=react, shell=True)
+        # En Windows npm es npm.cmd y necesita shell; en Mac y Linux, con
+        # shell=True y una lista, los argumentos no llegan a npm.
+        subprocess.check_call(["npm", "install"], cwd=react, shell=(os.name == "nt"))
 
 
 def main():
@@ -84,7 +86,7 @@ def main():
     paso("Arrancando React en http://localhost:5173")
     react = os.path.join(BASE, "interfaces", "react")
     try:
-        subprocess.call(["npm", "run", "dev"], cwd=react, shell=True)
+        subprocess.call(["npm", "run", "dev"], cwd=react, shell=(os.name == "nt"))
     finally:
         api.terminate()
 
